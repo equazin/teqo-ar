@@ -18,9 +18,9 @@ const MAXIMO_DE_IDEAS = 60;
 const ULTIMO_DIA = CALENDARIO_DE_FIESTAS[CALENDARIO_DE_FIESTAS.length - 1].hasta;
 
 const FECHAS: Array<{ campo: "limite_navidad" | "despachos_desde" | "limite_reyes"; titulo: string; ayuda: string }> = [
-  { campo: "limite_navidad", titulo: "Navidad: pagar hasta el", ayuda: "Los pedidos pagados hasta este día salen antes de Navidad." },
+  { campo: "limite_navidad", titulo: "Navidad: pagar hasta el", ayuda: "Los pedidos pagados hasta este día llegan antes de Navidad." },
   { campo: "despachos_desde", titulo: "Año Nuevo: desde el", ayuda: "Los pedidos pagados desde este día salen después de Año Nuevo." },
-  { campo: "limite_reyes", titulo: "Reyes: pagar hasta el", ayuda: "Los pedidos pagados hasta este día salen antes del 6 de enero." },
+  { campo: "limite_reyes", titulo: "Reyes: pagar hasta el", ayuda: "Los pedidos pagados hasta este día llegan antes del 6 de enero." },
 ];
 
 export function FiestasEnElPanel() {

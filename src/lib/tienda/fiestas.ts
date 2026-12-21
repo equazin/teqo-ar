@@ -6,7 +6,7 @@ import { CUOTAS_SIN_INTERES } from "./precios";
  * El diseño de fiestas (pedido de Nico del 16/12/2026): una capa sobre la tienda que va del 16/12/2026 al 6/1/2027 y
  * cambia sola de etapa por fecha, con la hora de la Argentina. El 7/1 se apaga sin tocar nada.
  *   · Navidad, 16 al 24/12 · Fin de año, 25 al 31/12 · Reyes, 1 al 6/1.
- * Lo que depende de un plazo (hasta qué día pagar para que salga antes de Navidad o de Reyes) se carga en el panel
+ * Lo que depende de un plazo (hasta qué día pagar para que llegue antes de Navidad o de Reyes) se carga en el panel
  * (Marketing › Portada del inicio › Fiestas). Sin esa fecha, la tienda no nombra ninguna: nunca inventa un plazo.
  */
 
@@ -65,11 +65,11 @@ export function etapaDeFiestas(): EtapaDeFiestas | null {
 
 /** Lo que carga el panel: las fechas de los envíos y los productos con la etiqueta "Idea de regalo". */
 export interface DatosDeFiestas {
-  /** Los pedidos pagados hasta este día salen antes de Navidad. */
+  /** Los pedidos pagados hasta este día llegan antes de Navidad. */
   limite_navidad: string | null;
   /** Los pedidos pagados desde este día salen después de Año Nuevo. */
   despachos_desde: string | null;
-  /** Los pedidos pagados hasta este día salen antes del 6 de enero. */
+  /** Los pedidos pagados hasta este día llegan antes del 6 de enero. */
   limite_reyes: string | null;
   ideas_de_regalo: number[];
 }
@@ -183,20 +183,20 @@ function plazoVigente(etapa: EtapaDeFiestas, datos: DatosDeFiestas, hoy: string)
 export function mensajeDeLaFranja(etapa: EtapaDeFiestas, datos: DatosDeFiestas, hoy: string = diaEnArgentina()): { largo: string; corto: string } {
   const plazo = plazoVigente(etapa, datos, hoy);
   if (!plazo) return { largo: `${CUOTAS_SIN_INTERES} cuotas sin interés con tarjeta de crédito`, corto: `${CUOTAS_SIN_INTERES} cuotas sin interés` };
-  if (etapa === "navidad") return { largo: `Pedidos pagados hasta el ${fechaLarga(plazo)} salen antes de Navidad`, corto: `Pedí hasta el ${fechaCorta(plazo)}` };
+  if (etapa === "navidad") return { largo: `Pedidos pagados hasta el ${fechaLarga(plazo)} llegan antes de Navidad`, corto: `Pedí hasta el ${fechaCorta(plazo)}` };
   if (etapa === "anio") return { largo: `Para Reyes, pedí hasta el ${fechaLarga(plazo)}`, corto: `Reyes: hasta el ${fechaCorta(plazo)}` };
-  return { largo: `Pedidos pagados hasta el ${fechaLarga(plazo)} salen antes del 6 de enero`, corto: `Pedí hasta el ${fechaCorta(plazo)}` };
+  return { largo: `Pedidos pagados hasta el ${fechaLarga(plazo)} llegan antes del 6 de enero`, corto: `Pedí hasta el ${fechaCorta(plazo)}` };
 }
 
 /**
  * El aviso de envíos del inicio, armado con las fechas del panel. Sin la fecha que le toca a la etapa no hay aviso.
- * Pasado el plazo, dice lo que se desprende de él: lo que se paga después sale después.
+ * Pasado el plazo, dice lo que se desprende de él: lo que se paga después llega después.
  */
 export function avisoDeEnvios(etapa: EtapaDeFiestas, datos: DatosDeFiestas, hoy: string = diaEnArgentina()): string | null {
   if (etapa === "navidad") {
     const plazo = datos.limite_navidad;
     if (!plazo) return null;
-    return hoy <= plazo ? `Los pedidos pagados hasta el ${fechaLarga(plazo)} salen antes de Navidad.` : `Los pedidos pagados después del ${fechaLarga(plazo)} salen después de Navidad.`;
+    return hoy <= plazo ? `Los pedidos pagados hasta el ${fechaLarga(plazo)} llegan antes de Navidad.` : `Los pedidos pagados después del ${fechaLarga(plazo)} llegan después de Navidad.`;
   }
   const reyes = datos.limite_reyes;
   const fraseDeReyes = !reyes
@@ -204,8 +204,8 @@ export function avisoDeEnvios(etapa: EtapaDeFiestas, datos: DatosDeFiestas, hoy:
     : hoy <= reyes
       ? etapa === "anio"
         ? `Para Reyes, pedí hasta el ${fechaLarga(reyes)}.`
-        : `Los pedidos pagados hasta el ${fechaLarga(reyes)} salen antes del 6 de enero.`
-      : `Los pedidos pagados después del ${fechaLarga(reyes)} salen después del 6 de enero.`;
+        : `Los pedidos pagados hasta el ${fechaLarga(reyes)} llegan antes del 6 de enero.`
+      : `Los pedidos pagados después del ${fechaLarga(reyes)} llegan después del 6 de enero.`;
   if (etapa === "reyes") return fraseDeReyes;
   const fraseDeAnio = datos.despachos_desde ? `Los pedidos pagados desde el ${fechaLarga(datos.despachos_desde)} salen después de Año Nuevo.` : null;
   const frases = [fraseDeAnio, fraseDeReyes].filter((f): f is string => Boolean(f));

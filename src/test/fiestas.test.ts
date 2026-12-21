@@ -43,13 +43,13 @@ describe("lo que la tienda dice de los envíos", () => {
     }
   });
 
-  it("en Navidad dice hasta cuándo pagar y, pasado el plazo, que sale después", () => {
-    expect(mensajeDeLaFranja("navidad", CON_FECHAS, "2026-12-17").largo).toBe("Pedidos pagados hasta el 19 de diciembre salen antes de Navidad");
+  it("en Navidad dice hasta cuándo pagar y, pasado el plazo, que llega después", () => {
+    expect(mensajeDeLaFranja("navidad", CON_FECHAS, "2026-12-17").largo).toBe("Pedidos pagados hasta el 19 de diciembre llegan antes de Navidad");
     expect(mensajeDeLaFranja("navidad", CON_FECHAS, "2026-12-19").corto).toBe("Pedí hasta el 19/12");
-    expect(avisoDeEnvios("navidad", CON_FECHAS, "2026-12-19")).toBe("Los pedidos pagados hasta el 19 de diciembre salen antes de Navidad.");
+    expect(avisoDeEnvios("navidad", CON_FECHAS, "2026-12-19")).toBe("Los pedidos pagados hasta el 19 de diciembre llegan antes de Navidad.");
     // El 20 ya no se llega: la franja vuelve a las cuotas y el aviso lo dice.
     expect(mensajeDeLaFranja("navidad", CON_FECHAS, "2026-12-20").largo).toBe("6 cuotas sin interés con tarjeta de crédito");
-    expect(avisoDeEnvios("navidad", CON_FECHAS, "2026-12-20")).toBe("Los pedidos pagados después del 19 de diciembre salen después de Navidad.");
+    expect(avisoDeEnvios("navidad", CON_FECHAS, "2026-12-20")).toBe("Los pedidos pagados después del 19 de diciembre llegan después de Navidad.");
   });
 
   it("en fin de año anuncia la fecha de Reyes y desde cuándo se despacha después de Año Nuevo", () => {
@@ -58,10 +58,10 @@ describe("lo que la tienda dice de los envíos", () => {
     expect(avisoDeEnvios("anio", { ...SIN_FECHAS, limite_reyes: "2026-12-30" }, "2026-12-26")).toBe("Para Reyes, pedí hasta el 30 de diciembre.");
   });
 
-  it("en Reyes dice hasta cuándo pagar para que salga antes del 6", () => {
+  it("en Reyes dice hasta cuándo pagar para que llegue antes del 6", () => {
     const datos = { ...SIN_FECHAS, limite_reyes: "2027-01-02" };
-    expect(mensajeDeLaFranja("reyes", datos, "2027-01-01").largo).toBe("Pedidos pagados hasta el 2 de enero salen antes del 6 de enero");
-    expect(avisoDeEnvios("reyes", datos, "2027-01-03")).toBe("Los pedidos pagados después del 2 de enero salen después del 6 de enero.");
+    expect(mensajeDeLaFranja("reyes", datos, "2027-01-01").largo).toBe("Pedidos pagados hasta el 2 de enero llegan antes del 6 de enero");
+    expect(avisoDeEnvios("reyes", datos, "2027-01-03")).toBe("Los pedidos pagados después del 2 de enero llegan después del 6 de enero.");
   });
 
   it("descarta lo que no es una fecha o un id", () => {
