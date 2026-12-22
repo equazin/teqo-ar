@@ -1,5 +1,5 @@
 -- =============================================================================
--- 164 · Editar un pedido de la tienda pendiente de pago
+-- 165 · Editar un pedido de la tienda pendiente de pago
 -- Pedido de Nico del 22/12/2026: desde el panel (Ventas › Pagos › Editar), solo administradores y solo mientras el
 -- pedido está pendiente de pago, se cambian los productos y cantidades, los servicios, el envío, el descuento, el medio
 -- de pago y los datos del comprador.
