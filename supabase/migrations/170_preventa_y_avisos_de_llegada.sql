@@ -21,7 +21,7 @@
 --     pg_cron llama cada 15 minutos solo si hay algo para mandar.
 --   · panel_preventa y panel_preventa_guardar: la pantalla Preventa del panel.
 --   · Se comprueba sola (sección 9 y cada retoque): si lo que queda en la base no es lo que se probó, falla entera y
---     no cambia nada.
+--     no cambia nada. Las huellas no cuentan espacios ni saltos de línea.
 -- Se aplica ANTES de publicar el código que la usa. La tienda publicada sigue igual con esta migración aplicada: las
 -- columnas nuevas de la vista van al final y la preventa nace apagada en todos los productos. Idempotente.
 -- =============================================================================
@@ -232,9 +232,9 @@ DECLARE
     '    IF v_cantidad <= 0 OR (v_cantidad > v_stock - v_reservado AND v_cantidad > public.tienda_preventa_del_producto(v_producto_id)) THEN';
   v_devuelve_nuevo constant text :=
     'RETURN jsonb_build_object(''id'', v_id, ''numero'', v_numero, ''token'', v_token, ''preventa_fecha'', public.tienda_marcar_preventa(v_id));';
-  v_huella   constant text := md5(v_freno || v_devuelve || v_freno_nuevo || v_devuelve_nuevo);
+  v_huella   constant text := md5(regexp_replace(v_freno || v_devuelve || v_freno_nuevo || v_devuelve_nuevo, '[[:space:]]+', ' ', 'g'));
 BEGIN
-  IF v_huella <> 'fa10a9c193b5df890b0eb8fb3a343e26' THEN
+  IF v_huella <> '21586ff49709330f2dcc321b37c83122' THEN
     RAISE EXCEPTION 'Migración 170: el retoque de tienda_crear_pedido no llegó como se probó (huella %). No se cambia nada.', v_huella;
   END IF;
   IF position('tienda_marcar_preventa' in v_def) = 0 THEN -- si ya está, se aplicó antes
@@ -262,7 +262,7 @@ DECLARE
   v_freno_nuevo  constant text :=
     'IF v_disponible IS NULL OR (v_disponible < v_linea.cantidad AND v_linea.cantidad > public.tienda_preventa_del_producto(v_linea.product_id)) THEN';
   v_lineas_nuevo constant text := 'FROM order_items WHERE order_id = p_order_id AND product_id IS NOT NULL GROUP BY product_id';
-  v_huella constant text := md5(v_freno || v_lineas || v_freno_nuevo || v_lineas_nuevo);
+  v_huella constant text := md5(regexp_replace(v_freno || v_lineas || v_freno_nuevo || v_lineas_nuevo, '[[:space:]]+', ' ', 'g'));
 BEGIN
   IF v_huella <> '9789881412eeee80d2e522b4082d25ad' THEN
     RAISE EXCEPTION 'Migración 170: el retoque de tienda_reservar_de_nuevo no llegó como se probó (huella %). No se cambia nada.', v_huella;
@@ -290,9 +290,9 @@ DECLARE
   v_linea  constant text := '''cantidad'', i.quantity,';
   v_pedido_nuevo constant text := v_pedido || E'\n' || '    ''preventa_fecha'', o.preventa_fecha,';
   v_linea_nuevo  constant text := v_linea || E'\n' || '        ''preventa_fecha'', i.preventa_fecha,';
-  v_huella constant text := md5(v_pedido_nuevo || v_linea_nuevo);
+  v_huella constant text := md5(regexp_replace(v_pedido_nuevo || v_linea_nuevo, '[[:space:]]+', ' ', 'g'));
 BEGIN
-  IF v_huella <> 'eec4613307e3be2e16e48ebef85fb2e4' THEN
+  IF v_huella <> 'd2dbc6dbe3b76d31e0e2288e3f4eac9f' THEN
     RAISE EXCEPTION 'Migración 170: el retoque de tienda_pedido no llegó como se probó (huella %). No se cambia nada.', v_huella;
   END IF;
   IF position('preventa_fecha' in v_def) = 0 THEN -- si ya está, se aplicó antes
@@ -365,10 +365,10 @@ DECLARE
     E'\n    CASE WHEN ' || v_cuenta || ' > 0 THEN p.preventa_fecha END AS preventa_fecha,' ||
     E'\n    GREATEST(p.stock - COALESCE(p.stock_reserved, 0), 0) = 0 AND ' || v_cuenta || ' = 0' ||
     ' AND p.stock_entrante > GREATEST(COALESCE(p.stock_reserved, 0) - p.stock, 0) AS en_camino';
-  v_huella   constant text := md5(v_ancla || v_columnas);
+  v_huella   constant text := md5(regexp_replace(v_ancla || v_columnas, '[[:space:]]+', ' ', 'g'));
   v_opciones text;
 BEGIN
-  IF v_huella <> 'e86e46ce0599eb13cafaebb906e99ecd' THEN
+  IF v_huella <> 'c9bcb7100fd8837423948887cb5f4832' THEN
     RAISE EXCEPTION 'Migración 170: el retoque de la vista no llegó como se probó (huella %). No se cambia nada.', v_huella;
   END IF;
   IF EXISTS (
@@ -640,9 +640,10 @@ DECLARE
   v_dato   jsonb;
   v_manana constant date := public.tienda_hoy() + 1;
 BEGIN
-  -- Las funciones: el texto, el lenguaje, lo que reciben y devuelven, con qué permisos corren y su search_path.
+  -- Las funciones: el texto (sin contar espacios ni saltos de línea, que no cambian lo que hace), el lenguaje, lo
+  -- que reciben y devuelven, con qué permisos corren y su search_path.
   SELECT string_agg(
-           f.firma || ' ' || md5(p.prosrc) || ' ' || l.lanname::text || ' ' || pg_get_function_result(p.oid) || ' [' || pg_get_function_arguments(p.oid) || '] '
+           f.firma || ' ' || md5(regexp_replace(p.prosrc, '[[:space:]]+', ' ', 'g')) || ' ' || l.lanname::text || ' ' || pg_get_function_result(p.oid) || ' [' || pg_get_function_arguments(p.oid) || '] '
              || p.prosecdef::text || ' ' || p.provolatile::text || ' ' || coalesce(array_to_string(p.proconfig, ','), '-'),
            E'\n' ORDER BY f.firma COLLATE "C")
     INTO v_real
@@ -663,7 +664,7 @@ BEGIN
   LEFT JOIN pg_proc p ON p.oid = to_regprocedure(f.firma)
   LEFT JOIN pg_language l ON l.oid = p.prolang;
   v_huella := md5(coalesce(v_real, ''));
-  IF v_huella <> '972dbd79285f2bcee99183bce419a06e' THEN
+  IF v_huella <> '64b8807f15bb0cab51d290b642096c0a' THEN
     RAISE EXCEPTION 'Migración 170: las funciones no quedaron como se probaron (huella %). No se cambia nada. %', v_huella, v_real;
   END IF;
 
