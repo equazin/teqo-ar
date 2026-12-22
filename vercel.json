@@ -6,8 +6,7 @@
     "remotePatterns": [
       { "protocol": "https", "hostname": "static.nb.com.ar", "pathname": "^/i/.*$" },
       { "protocol": "https", "hostname": "images.elit.com.ar", "pathname": "^/p/.*$" },
-      { "protocol": "https", "hostname": "fvmdturspstoongbrtmc.supabase.co", "pathname": "^/storage/v1/object/public/products/.*$" },
-      { "protocol": "https", "hostname": "teqo.com.ar", "pathname": "^/fotos/.*$" }
+      { "protocol": "https", "hostname": "fvmdturspstoongbrtmc.supabase.co", "pathname": "^/storage/v1/object/public/products/.*$" }
     ],
     "minimumCacheTTL": 2678400,
     "qualities": [75],
