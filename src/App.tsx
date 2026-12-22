@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useState } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { RouteLoading } from "@/components/RouteLoading";
+import { EsperaDePagina, RouteLoading } from "@/components/RouteLoading";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { RouteSeo } from "@/components/RouteSeo";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -118,7 +118,7 @@ const App = () => (
                 <ErrorBoundary>
                   <RouteTracker />
                   <RouteSeo />
-                  <Suspense fallback={<RouteLoading />}>
+                  <Suspense fallback={<EsperaDePagina />}>
                     <Routes>
                       <Route path="/" element={<Inicio />} />
                       <Route path="/buscar" element={<Buscar />} />

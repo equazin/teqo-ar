@@ -136,7 +136,7 @@ function armarBase(original) {
  * Una página a partir de la base. Sin `titulo` conserva el título y la descripción de la base (el inicio).
  * `imagen` reemplaza a la del sitio y `tipo` al og:type.
  */
-function armarPagina(base, { titulo = null, descripcion = null, ruta, extraHead = "", cuerpo, imagen = null, tipo = null }) {
+function armarPagina(base, { titulo = null, descripcion = null, ruta, extraHead = "", cuerpo, imagen = null, tipo = null, inicio = false }) {
   let html = base;
   if (titulo) {
     const completo = `${titulo} | ${NOMBRE}`;
@@ -152,16 +152,60 @@ function armarPagina(base, { titulo = null, descripcion = null, ruta, extraHead 
     html = html.replace(/\s*<meta property="og:image:(?:width|height)" content="[^"]*" \/>/g, "");
     html = conMeta(html, "property", "og:image", imagen);
   }
-  const cabeza = `    <link rel="canonical" href="${escapar(sitio + ruta)}" />\n    <meta property="og:url" content="${escapar(sitio + ruta)}" />\n${extraHead}${enTodasLasPaginas.cabeza}`;
+  // La precarga de la foto principal sube al comienzo: se pide antes que las tipografías y el código, que es lo que
+  // decide cuándo se ve lo más grande de la pantalla.
+  const fotos = extraHead.match(PRECARGA_DE_FOTO) ?? [];
+  const resto = extraHead.replace(PRECARGA_DE_FOTO, "");
+  if (fotos.length > 0) html = html.replace(/<meta name="viewport"[^>]*>\n/, (meta) => `${meta}${fotos.map((f) => `    ${f}\n`).join("")}`);
+  const cabeza = `    <link rel="canonical" href="${escapar(sitio + ruta)}" />\n    <meta property="og:url" content="${escapar(sitio + ruta)}" />\n${resto}${enTodasLasPaginas.cabeza}`;
   html = html.replace("</head>", () => `${cabeza}  </head>`);
-  return html.replace('<div id="root"></div>', () => `<div id="root">${cuerpo}${enTodasLasPaginas.pie}</div>`);
+  return html.replace('<div id="root"></div>', () => `<div id="root"><div class="previa${inicio ? " previa-de-inicio" : ""}">${encabezadoEscrito()}${cuerpo}${enTodasLasPaginas.pie}</div></div>`);
 }
 
 /**
  * Lo que llevan todas las páginas con contenido propio, además de lo suyo: los datos de la tienda como datos (para que
  * el pie de la aplicación los dibuje sin esperar a la base) y el pie del resumen. Se completa al leer el panel.
  */
-const enTodasLasPaginas = { cabeza: "", pie: "" };
+const enTodasLasPaginas = { cabeza: "", pie: "", categorias: "" };
+
+/**
+ * La franja de fiestas de la vista previa: el mismo alto y color que la de src/components/tienda/Fiestas.tsx, sin
+ * texto (lo pone la aplicación, que sabe la etapa y los plazos cargados). Las fechas salen del calendario de
+ * src/lib/tienda/fiestas.ts; como la página se escribe al publicar y las fiestas terminan un día cualquiera, un
+ * script mínimo la saca cuando hoy ya no es una fecha de fiestas, así no queda un hueco que después se cierra.
+ */
+function franjaDeFiestasEscrita() {
+  const fuente = readFileSync(join(raiz, "src", "lib", "tienda", "fiestas.ts"), "utf8");
+  const calendario = fuente.slice(fuente.indexOf("CALENDARIO_DE_FIESTAS"));
+  const etapas = [...calendario.slice(0, calendario.indexOf("];")).matchAll(/desde:\s*"(\d{4}-\d{2}-\d{2})",\s*hasta:\s*"(\d{4}-\d{2}-\d{2})"/g)].map((e) => `${e[1]}/${e[2]}`);
+  if (etapas.length === 0) return "";
+  return (
+    `<div class="previa-fiestas" data-etapas="${etapas.join(",")}"></div>` +
+    `<script>(function(){try{var f=document.currentScript.previousElementSibling,h=new Intl.DateTimeFormat("en-CA",{year:"numeric",month:"2-digit",day:"2-digit",timeZone:"America/Argentina/Buenos_Aires"}).format(new Date());` +
+    `if(!f.getAttribute("data-etapas").split(",").some(function(e){var d=e.split("/");return h>=d[0]&&h<=d[1]}))f.parentNode.removeChild(f)}catch(e){}})()</script>`
+  );
+}
+const FRANJA_DE_FIESTAS_ESCRITA = franjaDeFiestasEscrita();
+
+/**
+ * El encabezado de la vista previa (lo que se ve hasta que arranca la aplicación): la franja de fiestas si
+ * corresponde, los enlaces de servicio, el logo, un buscador que funciona sin la aplicación, porque va a
+ * /buscar?q=…, y la barra de categorías (en el celular solo en el inicio, igual que en la tienda). Ocupa el mismo
+ * lugar que el encabezado de src/components/tienda/Encabezado.tsx, así el contenido no cambia de altura cuando la
+ * aplicación lo reemplaza. Los estilos están en src/index.css (.previa).
+ */
+function encabezadoEscrito() {
+  return (
+    FRANJA_DE_FIESTAS_ESCRITA +
+    `<header class="previa-encabezado">` +
+    `<nav class="previa-servicio" aria-label="Ayuda"><a href="/ayuda">Ayuda</a><a href="/seguimiento">Seguí tu compra</a><a href="/arrepentimiento"><span>Botón de arrepentimiento</span></a></nav>` +
+    `<div class="previa-marca"><a href="/" aria-label="Teqo, inicio"><img src="/marca/teqo-encendido-fondo-claro.svg" alt="teqo." width="86" height="40" /></a></div>` +
+    `<form class="previa-buscador" role="search" action="/buscar" method="get"><input type="search" name="q" aria-label="Buscar productos" placeholder="Buscá por modelo, marca o lo que necesitás" autocomplete="off" />` +
+    `<button type="submit" aria-label="Buscar"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button></form>` +
+    enTodasLasPaginas.categorias +
+    `</header>`
+  );
+}
 
 /** `marca` deja ubicar el bloque desde la aplicación, que lo reemplaza o lo saca (ver src/lib/tienda/seo.ts). */
 function jsonLd(objeto, marca) {
@@ -207,6 +251,8 @@ function organizacion(tienda = null) {
 const sitioWeb = () => ({ "@type": "WebSite", "@id": `${sitio}/#website`, name: NOMBRE, url: sitio });
 
 /** Adelanta la carga de una imagen que la aplicación va a mostrar apenas arranque. `medio` la limita a un ancho de pantalla. */
+const PRECARGA_DE_FOTO = /<link rel="preload" as="image"[^>]*>/g;
+
 function precargaDeImagen(direccion, medio = null) {
   return `<link rel="preload" as="image" href="${escapar(direccion)}"${medio ? ` media="${medio}"` : ""} fetchpriority="high" />`;
 }
@@ -390,7 +436,7 @@ function pieEscrito(tienda) {
     ["/garantias", "Garantías y cambios"],
   ];
   const datos = datosEnLinea(tienda);
-  return `<footer><p>${enlaces.map(([ruta, texto]) => `<a href="${ruta}">${escapar(texto)}</a>`).join(" · ")}</p>${datos ? `<p>${escapar(NOMBRE)} · ${datos}</p>` : ""}</footer>`;
+  return `<footer class="previa-pie"><p>${enlaces.map(([ruta, texto]) => `<a href="${ruta}">${escapar(texto)}</a>`).join(" · ")}</p>${datos ? `<p>${escapar(NOMBRE)} · ${datos}</p>` : ""}</footer>`;
 }
 
 /** El domicilio como dirección postal. "Calle 123, Localidad, Provincia" se separa en sus tres partes; si no, va entero. */
@@ -497,16 +543,16 @@ function primeraPortadaDelInicio(datos) {
 }
 
 /**
- * Los módulos que el inicio necesita además del arranque: su propio trozo (cada página se carga aparte) y lo que
- * ese trozo importa. Con la precarga bajan junto con el arranque, en vez de pedirse recién cuando la aplicación ya
+ * Los módulos que una página necesita además del arranque: su propio trozo (cada página se carga aparte, y `pagina`
+ * es el nombre del suyo: Inicio, Categoria, Producto) y lo que ese trozo importa. Con la precarga bajan junto con el arranque, en vez de pedirse recién cuando la aplicación ya
  * corrió. Los nombres llevan la huella del build, así que se buscan en dist/assets; lo que la base ya trae no se
  * repite. Si no encuentra el trozo, no agrega nada.
  */
-function modulosDelInicio(base) {
+function modulosDeLaPagina(base, pagina) {
   try {
     const carpeta = join(dist, "assets");
     const archivos = new Set(readdirSync(carpeta));
-    const inicio = [...archivos].find((archivo) => /^Inicio-[\w-]+\.js$/.test(archivo));
+    const inicio = [...archivos].find((archivo) => archivo.startsWith(`${pagina}-`) && archivo.endsWith(".js"));
     if (!inicio) return "";
     const vistos = new Set();
     const cola = [inicio];
@@ -594,7 +640,8 @@ async function main() {
   const ordenados = [...publicables].sort((a, b) => Number(Boolean(b.destacado)) - Number(Boolean(a.destacado)) || String(a.nombre).localeCompare(String(b.nombre), "es"));
   const rutaDe = (p) => `/${p.categoria_slug ?? SEGMENTO_SIN_CATEGORIA}/${p.slug}`;
   const enlaceA = (ruta, texto) => `<a href="${escapar(ruta)}">${escapar(texto)}</a>`;
-  const itemDeProducto = (p) => `<li>${enlaceA(rutaDe(p), p.nombre)}${p.precio_final_ars !== null ? ` · ${escapar(formatoPesos.format(p.precio_final_ars))}` : ""}</li>`;
+  const itemDeProducto = (p) => `<li>${enlaceA(rutaDe(p), p.nombre)}${p.precio_final_ars !== null ? ` <b>${escapar(formatoPesos.format(p.precio_final_ars))}</b>` : ""}</li>`;
+  enTodasLasPaginas.categorias = `<nav class="previa-categorias" aria-label="Categorías"><a href="/ofertas"><b>Ofertas</b></a>${raices.map((c) => enlaceA(`/${c.slug}`, c.nombre)).join("")}</nav>`;
   const migasEnlazadas = (cadena) => `<nav>${[enlaceA("/", "Inicio"), ...cadena.map((c) => enlaceA(`/${c.slug}`, c.nombre))].join(" › ")}</nav>`;
   const migasDe = (cadena, ultimo = null) => ({
     "@context": "https://schema.org",
@@ -624,14 +671,14 @@ async function main() {
   const datosParaElInicio = await datosDelInicio(supabase);
   const portadaDelInicio = primeraPortadaDelInicio(datosParaElInicio);
   const cuerpoDelInicio =
-    `<main>${portadaDelInicio.cuerpo}<h1>${escapar(NOMBRE)}: notebooks, gaming, monitores, periféricos y componentes</h1><p>${escapar(DESCRIPCION)}</p>` +
+    `<main class="previa-cuerpo previa-inicio">${portadaDelInicio.cuerpo}<h1>${escapar(NOMBRE)}: notebooks, gaming, monitores, periféricos y componentes</h1><p>${escapar(DESCRIPCION)}</p>` +
     `<nav><ul>${raices
       .map((c) => {
         const hijas = hijasDe(c);
         return `<li>${enlaceA(`/${c.slug}`, c.nombre)}${hijas.length > 0 ? `<ul>${hijas.map((h) => `<li>${enlaceA(`/${h.slug}`, h.nombre)}</li>`).join("")}</ul>` : ""}</li>`;
       })
       .join("")}</ul></nav>` +
-    (destacados.length > 0 ? `<h2>Destacados</h2><ul>${destacados.map(itemDeProducto).join("")}</ul>` : "") +
+    (destacados.length > 0 ? `<h2>Destacados</h2><ul class="previa-productos">${destacados.map(itemDeProducto).join("")}</ul>` : "") +
     `<ul>${fijas.map((f) => `<li>${enlaceA(f.ruta, f.titulo)}</li>`).join("")}</ul>` +
     `<p>Envío a domicilio a todo el país, salvo Tierra del Fuego. Precios finales con IVA incluido.</p></main>`;
   const cabezaDelInicio = jsonLd(
@@ -641,14 +688,15 @@ async function main() {
     },
     "sitio",
   );
-  const extraDelInicio = cabezaDelInicio + portadaDelInicio.cabeza + "\n" + datosEscritos(datosParaElInicio) + modulosDelInicio(base);
-  writeFileSync(indice, armarPagina(base, { ruta: "/", extraHead: extraDelInicio, cuerpo: cuerpoDelInicio }));
+  const extraDelInicio = cabezaDelInicio + portadaDelInicio.cabeza + "\n" + datosEscritos(datosParaElInicio) + modulosDeLaPagina(base, "Inicio");
+  writeFileSync(indice, armarPagina(base, { ruta: "/", extraHead: extraDelInicio, cuerpo: cuerpoDelInicio, inicio: true }));
 
   // Categorías: una categoría principal lista también lo de sus subcategorías.
   // Cada página de categoría lleva escritas las categorías tal como las devuelve la base (las mismas filas que pide la
   // aplicación): así el título, la descripción y las subcategorías se dibujan de entrada y el listado no se corre
   // cuando responde la base. Las lee src/lib/tienda/catalogo.ts (categoriasConocidas).
   const categoriasEscritas = `    <script type="application/json" id="${ID_DE_LAS_CATEGORIAS}">${JSON.stringify(categoriasCrudas ?? []).replace(/</g, "\\u003c")}</script>\n`;
+  const modulosDeLaCategoria = modulosDeLaPagina(base, "Categoria");
   for (const categoria of categorias) {
     const ids = idsDe(categoria);
     const suyos = ordenados.filter((p) => p.categoria_id !== null && p.categoria_id !== undefined && ids.has(Number(p.categoria_id))).slice(0, PRODUCTOS_POR_CATEGORIA);
@@ -658,11 +706,13 @@ async function main() {
     const propia = typeof categoria.descripcion === "string" ? categoria.descripcion.trim() : "";
     const descripcion = propia || `${categoria.nombre} con envío a domicilio y precios finales con IVA incluido.`;
     const cuerpo =
-      `<main>${migasEnlazadas(cadena.slice(0, -1))}<h1>${escapar(categoria.nombre)}</h1>` +
+      `<main class="previa-cuerpo previa-categoria${cadena.length === 1 ? " previa-raiz" : ""}">${migasEnlazadas(cadena.slice(0, -1))}<div class="previa-franja"><h1>${escapar(categoria.nombre)}</h1>` +
       `<p>${escapar(categoria.cantidad)} productos con envío a domicilio y precio final con IVA incluido.</p>` +
       (propia ? `<p>${escapar(propia)}</p>` : "") +
-      (hijas.length > 0 ? `<ul>${hijas.map((h) => `<li>${enlaceA(`/${h.slug}`, h.nombre)}</li>`).join("")}</ul>` : "") +
-      `<ul>${suyos.map(itemDeProducto).join("")}</ul></main>`;
+      `</div>` +
+      (hijas.length > 0 ? `<ul class="previa-accesos">${hijas.map((h) => `<li>${enlaceA(`/${h.slug}`, h.nombre)}</li>`).join("")}</ul>` : "") +
+      `<div class="previa-controles" aria-hidden="true"><i></i><i></i></div>` +
+      `<ul class="previa-productos">${suyos.map(itemDeProducto).join("")}</ul></main>`;
     const coleccion = {
       "@context": "https://schema.org",
       "@type": "CollectionPage",
@@ -680,7 +730,7 @@ async function main() {
           }
         : {}),
     };
-    const extraHead = jsonLd(coleccion, "categoria") + jsonLd(migasDe(cadena), "migas") + categoriasEscritas;
+    const extraHead = jsonLd(coleccion, "categoria") + jsonLd(migasDe(cadena), "migas") + categoriasEscritas + modulosDeLaCategoria;
     escribirPagina(ruta, armarPagina(base, { titulo: categoria.nombre, descripcion, ruta, extraHead, cuerpo }));
     urls.push(sitio + ruta);
   }
@@ -692,7 +742,7 @@ async function main() {
   for (const fija of fijas) {
     const contenido = contenidoDeLaPaginaFija(fija.ruta, { legal, ayuda, quienes, tienda });
     if (contenido) conTexto += 1;
-    const cuerpo = `<main>${migasEnlazadas([])}<h1>${escapar(fija.titulo)}</h1>${contenido || `<p>${escapar(fija.descripcion)}</p>`}</main>`;
+    const cuerpo = `<main class="previa-cuerpo previa-texto">${migasEnlazadas([])}<h1>${escapar(fija.titulo)}</h1>${contenido || `<p>${escapar(fija.descripcion)}</p>`}</main>`;
     const extraHead = PAGINAS_CON_CONTENIDO_LEGAL.has(fija.ruta) ? legalEscrito : "";
     escribirPagina(fija.ruta, armarPagina(base, { titulo: fija.titulo, descripcion: fija.descripcion, ruta: fija.ruta, extraHead, cuerpo }));
     urls.push(sitio + fija.ruta);
@@ -701,6 +751,7 @@ async function main() {
 
   // Productos
   let fichas = 0;
+  const modulosDeLaFicha = modulosDeLaPagina(base, "Producto");
   for (const p of publicables) {
     const ruta = rutaDe(p);
     const imagen = imagenDe(p);
@@ -746,16 +797,22 @@ async function main() {
     const extraHead =
       jsonLd(producto, "producto") +
       jsonLd(migasDe(cadena, { nombre: p.nombre, item: sitio + ruta }), "migas") +
-      (imagen ? precargaDeImagen(fotoDeLaFicha(imagen)) : "");
+      (imagen ? precargaDeImagen(fotoDeLaFicha(imagen)) : "") +
+      modulosDeLaFicha;
     // La foto va en el contenido inicial: se ve antes de que arranque la aplicación, que después dibuja la ficha.
     const foto = imagen
-      ? `<img src="${escapar(fotoDeLaFicha(imagen))}" alt="${escapar(p.nombre)}" width="828" height="828" fetchpriority="high" style="display:block;max-width:min(100%,560px);height:auto" />`
+      ? `<div class="previa-foto"><img src="${escapar(fotoDeLaFicha(imagen))}" alt="${escapar(p.nombre)}" width="828" height="828" fetchpriority="high" /></div>`
       : "";
-    const cuerpo = `<main>${migasEnlazadas(cadena)}<h1>${escapar(p.nombre)}</h1>${foto}${p.marca ? `<p>${escapar(p.marca)}</p>` : ""}<p>${
-      p.precio_final_ars !== null ? `${escapar(formatoPesos.format(p.precio_final_ars))} · precio final con IVA incluido` : "Precio a confirmar"
-    } · ${p.hay_stock ? "En stock" : "Sin stock"}</p><p>${escapar(descripcion)}</p>${
-      specs.length > 0 ? `<table>${specs.map(([k, v]) => `<tr><th>${escapar(k)}</th><td>${escapar(v)}</td></tr>`).join("")}</table>` : ""
-    }<p>Envío a domicilio a todo el país, salvo Tierra del Fuego. Configuración de fábrica.</p></main>`;
+    const rotulo = [p.marca ? `<b>${escapar(p.marca)}</b>` : "", cadena.length > 0 ? escapar(cadena[cadena.length - 1].nombre) : ""].filter(Boolean).join(" ");
+    const cuerpo =
+      `<main class="previa-cuerpo previa-ficha">${migasEnlazadas(cadena)}<div class="previa-columnas">` +
+      `<div class="previa-titulo">${rotulo ? `<p class="previa-rotulo">${rotulo}</p>` : ""}<h1>${escapar(p.nombre)}</h1>${p.sku ? `<p class="previa-codigo">Código ${escapar(p.sku)}</p>` : ""}</div>` +
+      foto +
+      `<div class="previa-resto"><p class="previa-precio">${
+        p.precio_final_ars !== null ? `${escapar(formatoPesos.format(p.precio_final_ars))} · precio final con IVA incluido` : "Precio a confirmar"
+      } · ${p.hay_stock ? "En stock" : "Sin stock"}</p><p>${escapar(descripcion)}</p>${
+        specs.length > 0 ? `<table>${specs.map(([k, v]) => `<tr><th>${escapar(k)}</th><td>${escapar(v)}</td></tr>`).join("")}</table>` : ""
+      }<p>Envío a domicilio a todo el país, salvo Tierra del Fuego. Configuración de fábrica.</p></div></div></main>`;
     escribirPagina(ruta, armarPagina(base, { titulo: p.nombre, descripcion, ruta, extraHead, cuerpo, imagen, tipo: "product" }));
     urls.push(sitio + ruta);
     fichas += 1;

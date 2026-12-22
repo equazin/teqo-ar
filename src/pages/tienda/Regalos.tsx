@@ -188,7 +188,7 @@ export default function Regalos() {
                       <h2 className="font-display text-[26px] font-bold uppercase leading-tight md:text-[28px]">
                         Regalos {r.antes.toLowerCase()} <span className="text-primary">{formatearPesos(r.monto)}</span>
                       </h2>
-                      <Link to={rutaDeRegalos(r)} className="text-sm font-bold hover:underline">
+                      <Link to={rutaDeRegalos(r)} className="-my-3 py-3 text-sm font-bold hover:underline">
                         {total === 1 ? "Ver la idea" : `Ver las ${total} ideas`} →
                       </Link>
                     </div>

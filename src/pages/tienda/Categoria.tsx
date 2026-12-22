@@ -1,7 +1,8 @@
 import { FotoDeProducto } from "@/components/tienda/FotoDeProducto";
 import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { Cpu } from "lucide-react";
+import { EsperaDePagina, hayVistaPrevia } from "@/components/RouteLoading";
 import { Tienda } from "@/components/tienda/Tienda";
 import { MigasDePan } from "@/components/tienda/MigasDePan";
 import { NoEncontrado } from "@/components/tienda/NoEncontrado";
@@ -35,6 +36,7 @@ function accesosDe(nodo: CategoriaPublica, migas: CategoriaPublica[]): { lista: 
 
 export default function Categoria() {
   const { categoria: slug = "" } = useParams<{ categoria: string }>();
+  const { pathname } = useLocation();
   // Las categorías vienen escritas en la página (o ya se leyeron en esta visita): el título, la descripción y las
   // subcategorías se dibujan de entrada y el listado no se corre cuando responde la base.
   // Si las conocidas no traen esta categoría (se creó después del último despliegue), se espera a la base.
@@ -103,6 +105,10 @@ export default function Categoria() {
     );
   }
 
+  // En la página por la que se entró ya está a la vista la vista previa del servidor, con los productos y sus
+  // precios: se queda hasta que llega el listado, en vez de cambiarla por tarjetas grises.
+  if (cargando && !error && hayVistaPrevia(pathname)) return <EsperaDePagina />;
+
   const accesos = nodo ? accesosDe(nodo, migas) : { lista: [], madre: null };
   // La categoría ya sabe cuántos productos tiene: se muestra de entrada y después vale la cantidad cargada.
   const cantidadEsperada = nodo?.cantidad;
@@ -110,8 +116,11 @@ export default function Categoria() {
 
   return (
     <Tienda>
-      <div className="container mx-auto flex flex-col gap-5 px-4 pb-6 pt-5">
-        <MigasDePan migas={migas.map((m, i) => (i === migas.length - 1 ? { nombre: m.nombre } : { nombre: m.nombre, ruta: `/${m.slug}` }))} />
+      <div className="container mx-auto flex flex-col gap-3 px-4 pb-6 pt-5 md:gap-5">
+        {/* En el celular, una categoría principal no lleva migas: dirían "Inicio > Notebooks" arriba del título "Notebooks". */}
+        <div className={cn(migas.length <= 1 && "hidden md:block")}>
+          <MigasDePan migas={migas.map((m, i) => (i === migas.length - 1 ? { nombre: m.nombre } : { nombre: m.nombre, ruta: `/${m.slug}` }))} />
+        </div>
 
         {/* Mientras cargan los productos dice la cantidad que trae la categoría; sin ese dato ocupa su lugar sin verse. */}
         <FranjaDeListado

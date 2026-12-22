@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
-import { SlidersHorizontal, X } from "lucide-react";
+import { ArrowDownUp, SlidersHorizontal, X } from "lucide-react";
 import { GrillaProductos } from "@/components/tienda/TarjetaProducto";
 import { ORDENES, POR_PAGINA, type OrdenDelCatalogo, type ProductoPublico } from "@/lib/tienda/catalogo";
 import { formatearPesos } from "@/lib/tienda/dinero";
+import { guardarValorDeLaPagina, valorDeLaPagina } from "@/lib/tienda/posicion";
 import {
   SIN_FILTROS,
   aplicarFiltros,
@@ -236,13 +237,23 @@ export function ListadoFiltrable({ productos, cargando, error, textoVacio = "Tod
   const marcas = useMemo(() => marcasDe(productos), [productos]);
   const facetas = useMemo(() => facetasDe(productos), [productos]);
   const filtrados = useMemo(() => ordenarProductos(aplicarFiltros(productos, seleccion), orden), [productos, seleccion, orden]);
-  const [visibles, setVisibles] = useState(POR_PAGINA);
+  // Cuántos se muestran se recuerda por página del historial: al volver de una ficha con el botón Atrás siguen a la
+  // vista los que ya se habían pedido con "Ver más", y la página puede volver al mismo producto.
+  const [visibles, setVisibles] = useState(() => valorDeLaPagina("visibles") ?? POR_PAGINA);
   const [verFiltros, setVerFiltros] = useState(false);
   const activos = cantidadDeFiltros(seleccion);
+  const parametrosAnteriores = useRef(parametros);
+  const panel = useRef<HTMLElement>(null);
 
   useEffect(() => {
+    if (parametrosAnteriores.current === parametros) return;
+    parametrosAnteriores.current = parametros;
     setVisibles(POR_PAGINA);
   }, [parametros]);
+
+  useEffect(() => {
+    guardarValorDeLaPagina("visibles", visibles);
+  }, [visibles, parametros]);
 
   function cambiar(nueva: SeleccionDeFiltros) {
     setParametros(escribirSeleccion(parametros, nueva), { replace: true });
@@ -258,28 +269,58 @@ export function ListadoFiltrable({ productos, cargando, error, textoVacio = "Tod
   if (error) return <p className="rounded-xl bg-error-fondo p-4 text-sm text-danger">{error}</p>;
   if (!cargando && productos.length === 0) return <p className="py-12 text-muted-foreground">{textoVacio}</p>;
 
+  const cantidadALaVista = cargando ? (cantidadEsperada === undefined ? "Cargando" : textoDeCantidad(cantidadEsperada)) : textoDeCantidad(filtrados.length);
+  const opcionesDeOrden = ORDENES.filter((o) => o.valor !== "descuento" || orden === "descuento" || productos.some((p) => p.oferta)).map((o) => (
+    <option key={o.valor} value={o.valor}>
+      {o.etiqueta}
+    </option>
+  ));
+
+  // En el celular el panel se abre debajo del botón, casi fuera de la pantalla: se lo lleva a la vista.
+  function alternarFiltros() {
+    const abrir = !verFiltros;
+    setVerFiltros(abrir);
+    if (abrir) window.requestAnimationFrame(() => panel.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3 md:gap-4">
       {/* Mientras cargan, el renglón de los filtros rápidos guarda su lugar: la grilla no baja cuando aparecen. */}
       {cargando ? <div aria-hidden className="h-9" /> : <FiltrosRapidos productos={productos} marcas={marcas} seleccion={seleccion} onCambiar={cambiar} />}
-      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-        <button
-          type="button"
-          onClick={() => setVerFiltros((v) => !v)}
-          aria-expanded={verFiltros}
-          className="flex h-11 items-center justify-center gap-2 rounded-xl border border-input text-sm font-bold lg:hidden"
-        >
-          <SlidersHorizontal className="h-4 w-4" aria-hidden />
-          {verFiltros ? "Ocultar filtros" : activos > 0 ? `Filtros (${activos})` : "Filtros"}
-        </button>
-        <aside aria-label="Filtros" className={cn("w-full lg:block lg:w-[260px] lg:shrink-0", verFiltros ? "block" : "hidden")}>
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:gap-6">
+        {/* En el celular y la tablet, los filtros y el orden van lado a lado en un solo renglón, arriba de los productos. */}
+        <div className="flex gap-2 lg:hidden">
+          <button
+            type="button"
+            onClick={alternarFiltros}
+            aria-expanded={verFiltros}
+            className={cn("flex h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border text-sm font-bold", verFiltros || activos > 0 ? "border-foreground" : "border-input")}
+          >
+            <SlidersHorizontal className="h-4 w-4 shrink-0" aria-hidden />
+            <span className="truncate">{verFiltros ? "Ocultar filtros" : activos > 0 ? `Filtros (${activos})` : "Filtros"}</span>
+          </button>
+          <label className="relative flex h-11 min-w-0 flex-1 items-center rounded-xl border border-input focus-within:ring-2 focus-within:ring-ring">
+            <span className="sr-only">Ordenar por</span>
+            <ArrowDownUp className="pointer-events-none absolute left-3 h-4 w-4" aria-hidden />
+            <select value={orden} onChange={(e) => cambiarOrden(e.target.value)} className="h-full w-full min-w-0 rounded-xl bg-transparent pl-9 pr-2 text-sm font-bold text-foreground focus-visible:outline-none">
+              {opcionesDeOrden}
+            </select>
+          </label>
+        </div>
+        <aside ref={panel} aria-label="Filtros" className={cn("w-full scroll-mt-20 lg:block lg:w-[260px] lg:shrink-0", verFiltros ? "block" : "hidden")}>
           <PanelDeFiltros seleccion={seleccion} marcas={marcas} facetas={facetas} onCambiar={cambiar} />
         </aside>
 
-        <section aria-label="Resultados" className="flex min-w-0 flex-1 flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-3.5 py-2.5">
+        <section aria-label="Resultados" className="flex min-w-0 flex-1 flex-col gap-3 md:gap-4">
+          {/* En el celular, un renglón liviano con la cantidad y los filtros puestos; si la franja de arriba ya dice la
+              cantidad y no hay filtros, no ocupa lugar. En la compu, la barra completa con el orden a la derecha. */}
+          <div className={cn("flex flex-wrap items-center gap-2 lg:hidden", activos === 0 && cantidadEsperada !== undefined && "hidden")}>
+            <span className="text-sm font-bold">{cantidadALaVista}</span>
+            <ChipsActivos seleccion={seleccion} onCambiar={cambiar} />
+          </div>
+          <div className="hidden flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-3.5 py-2.5 lg:flex">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-bold">{cargando ? (cantidadEsperada === undefined ? "Cargando" : textoDeCantidad(cantidadEsperada)) : textoDeCantidad(filtrados.length)}</span>
+              <span className="text-sm font-bold">{cantidadALaVista}</span>
               <ChipsActivos seleccion={seleccion} onCambiar={cambiar} />
             </div>
             <label className="flex items-center gap-2.5 text-sm text-muted-foreground">
@@ -289,11 +330,7 @@ export function ListadoFiltrable({ productos, cargando, error, textoVacio = "Tod
                 onChange={(e) => cambiarOrden(e.target.value)}
                 className="h-10 rounded-xl border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                {ORDENES.filter((o) => o.valor !== "descuento" || orden === "descuento" || productos.some((p) => p.oferta)).map((o) => (
-                  <option key={o.valor} value={o.valor}>
-                    {o.etiqueta}
-                  </option>
-                ))}
+                {opcionesDeOrden}
               </select>
             </label>
           </div>

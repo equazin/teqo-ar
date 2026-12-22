@@ -1,5 +1,5 @@
 import { FotoDeProducto } from "@/components/tienda/FotoDeProducto";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Minus, Plus } from "lucide-react";
 import { SumasPuntos } from "@/components/tienda/SumasPuntos";
@@ -11,7 +11,9 @@ import { FilaDeServicio } from "@/components/tienda/ArmadorPartes";
 import { alternarServicio, cambiarCantidad, quitarDelCarrito, reponerEnElCarrito } from "@/lib/tienda/carrito";
 import { useCarritoDetallado } from "@/lib/tienda/carritoDetallado";
 import { imagenPrincipal, rutaDelProducto, type ProductoPublico } from "@/lib/tienda/catalogo";
+import { marcarBarraDeCompra } from "@/lib/tienda/barrasFijas";
 import { formatearPesos } from "@/lib/tienda/dinero";
+import { useEsCelular, useLugarEnPantalla } from "@/lib/tienda/pantalla";
 import { cotizarEnvio, resumenDelEnvio, type CotizacionDeEnvio } from "@/lib/tienda/envios";
 import { datosClave } from "@/lib/tienda/ficha";
 import { MEDIO_CON_CUOTAS, nombreCortoDeMedio, precioConMedio } from "@/lib/tienda/precios";
@@ -99,6 +101,17 @@ export default function Carrito() {
   const [envio, setEnvio] = useState<CotizacionDeEnvio | null>(null);
   const [medio, setMedio] = useState<string>("transferencia");
   const [sugeridos, setSugeridos] = useState<ProductoPublico[]>([]);
+  // En el celular el botón del resumen queda más de dos pantallas abajo: mientras no se ve, el total y el botón van
+  // fijos al pie. Se avisa como barra de compra para que el botón de WhatsApp suba y no la tape.
+  const celular = useEsCelular();
+  const botonDelResumen = useRef<HTMLAnchorElement>(null);
+  const { fueraDeVista } = useLugarEnPantalla(botonDelResumen);
+  const conBarra = celular && fueraDeVista && lineas.length > 0 && !cargando;
+
+  useEffect(() => {
+    marcarBarraDeCompra(conBarra);
+  }, [conBarra]);
+  useEffect(() => () => marcarBarraDeCompra(false), []);
 
   useEffect(() => {
     if (lineas.length === 0 || cargando) {
@@ -161,6 +174,7 @@ export default function Carrito() {
   const costoEnvio = envio?.disponible ? (envio.precio ?? 0) : null;
   // Cada medio tiene su precio (transferencia y Mercado Pago llevan recargos distintos); el envío es el mismo.
   const medioActual = medios.some((m) => m.id === medio) ? medio : (medios[0]?.id ?? medio);
+  const medioElegido = medios.find((m) => m.id === medioActual) ?? null;
   const subtotalDelMedio = subtotalPorMedio[medioActual] ?? subtotal;
   const total = subtotalDelMedio + (costoEnvio ?? 0);
   const resumenEnvio = resumenDelEnvio(envio);
@@ -344,6 +358,7 @@ export default function Carrito() {
               </ul>
             )}
             <Link
+              ref={botonDelResumen}
               to={listoParaComprar ? `/checkout?medio=${medioActual}` : "#"}
               aria-disabled={!listoParaComprar}
               className={cn(
@@ -360,6 +375,39 @@ export default function Carrito() {
             </ul>
           </aside>
         </div>
+
+        {celular && (
+          <div
+            role="region"
+            aria-label="Iniciar la compra"
+            aria-hidden={!conBarra || undefined}
+            className={cn(
+              "fixed inset-x-0 bottom-[var(--alto-del-aviso-de-cookies,0px)] z-40 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] shadow-[0_-12px_32px_rgba(0,0,0,0.12)] transition-[transform,visibility] duration-200",
+              conBarra ? "visible translate-y-0" : "invisible translate-y-full",
+            )}
+          >
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <p className="flex min-w-0 flex-col">
+                <span className="truncate text-xs text-muted-foreground">
+                  {faltaElEnvio ? "Total sin envío" : "Total"}
+                  {medioElegido ? ` · ${nombreCortoDeMedio(medioElegido)}` : ""}
+                </span>
+                <span className="text-xl font-bold leading-tight tabular-nums">{formatearPesos(total)}</span>
+              </p>
+              <Link
+                to={listoParaComprar ? `/checkout?medio=${medioActual}` : "#"}
+                aria-disabled={!listoParaComprar}
+                tabIndex={conBarra ? undefined : -1}
+                className={cn(
+                  "flex h-12 shrink-0 items-center rounded-xl px-5 font-bold",
+                  listoParaComprar ? "bg-primary text-primary-foreground hover:bg-primary/90" : "pointer-events-none bg-secondary text-muted-foreground",
+                )}
+              >
+                Iniciar la compra
+              </Link>
+            </div>
+          </div>
+        )}
 
         {sugeridos.length > 0 && (
           <Bloque etiqueta="Completá el setup" className="px-0 pt-3">

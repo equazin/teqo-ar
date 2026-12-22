@@ -337,6 +337,26 @@ export const pedidoDeLaTiendaSchema = z.object({
 
 export type PedidoDeLaTienda = z.infer<typeof pedidoDeLaTiendaSchema>;
 
+// ── Pedido cargado desde el panel (Ventas › Pagos › Cargar un pedido) ────────
+// Un comprador sin cuenta que arregló la compra por otro lado: alcanza con su email y su nombre. El teléfono y el
+// documento se piden si se tienen (el transporte y la factura los usan). La dirección sigue haciendo falta para enviar.
+export const pedidoDelPanelSchema = pedidoDeLaTiendaSchema.omit({ cupon: true, comprador: true }).extend({
+  comprador: z.object({
+    nombre: z.string().trim().min(3).max(120),
+    email: z.string().trim().email().max(320),
+    telefono: z.union([z.literal(""), z.string().trim().min(8).max(40)]).optional(),
+    documento: z.union([z.literal(""), z.string().trim().regex(/^[\d.\- ]{7,15}$/, "tiene que ser un DNI o CUIT")]).optional(),
+  }),
+  // Precio del envío puesto a mano (0 = sin cargo). Sin este dato se usa la opción cotizada (envio.opcion).
+  envio_a_mano: z.coerce.number().min(0).max(100_000_000).nullable().optional(),
+  // Descuento en pesos sobre productos y servicios.
+  descuento: z.coerce.number().min(0).max(100_000_000).optional(),
+  // El mail de "compra recibida" (con el enlace para pagar) sale solo si se marca.
+  avisar_al_comprador: z.boolean().optional(),
+});
+
+export type PedidoDelPanel = z.infer<typeof pedidoDelPanelSchema>;
+
 // ── Recordatorio de un carrito sin terminar (lo pide el comprador en el checkout) ──
 /** El del navegador que guardó el carrito (para borrarlo) o el del enlace del email (para retomarlo o borrarlo). */
 export const tokenDeCarritoSchema = z.string().regex(/^[0-9a-f]{48}$/, "no es válido");

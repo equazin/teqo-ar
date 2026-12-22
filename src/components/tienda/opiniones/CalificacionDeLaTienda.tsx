@@ -18,7 +18,7 @@ export function CalificacionDeLaTienda({ resumen }: { resumen: ResumenDeCalifica
       <span>
         Teqo tiene {formatearPromedio(promedio)} de 5 en {opinionesVerificadas(resumen.cantidad)}.
       </span>
-      <Link to="/opiniones" className="font-bold text-foreground hover:underline">
+      <Link to="/opiniones" className="-my-3 py-3 font-bold text-foreground hover:underline">
         Ver opiniones
       </Link>
     </p>
