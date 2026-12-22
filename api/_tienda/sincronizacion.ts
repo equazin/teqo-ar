@@ -12,7 +12,10 @@ import {
   type FilaDeAir,
   type FormaDeMetadatos,
 } from "../_shared/airReglas.js";
+import { completarFotosDeAir, type ResultadoDeFotosDeAir } from "../_shared/airFotos.js";
+import { anotarFotosDeAir, guardarFotosDeAir, productosDeAirSinFoto } from "../_shared/airFotosEnLaTienda.js";
 import { cotizacionDeAir, ErrorDeAir, hayCredencialesDeAir, metadatosDeAir, stockYPrecioDeAir, type MotivoDeAir } from "../_shared/airServidor.js";
+import { descargarFoto } from "../_shared/descargaDeFotos.js";
 import { huellaDelCatalogo, pedirDespliegueDespues } from "../_shared/despliegue.js";
 import { consultarDolarBna, type TipoDeDolar } from "../_shared/dolarBna.js";
 import { camposDeElit, hayCredencialesDeElit, productoPorId, productosCambiadosDesde, type ProductoElit } from "../_shared/elitServidor.js";
@@ -37,6 +40,8 @@ import { getSupabaseAdmin, getSupabaseClient } from "../_shared/supabaseServer.j
  * AIR: se pide stock y precio solo de los códigos vinculados (q=syp_list), empezando por los que hace más que no
  * se actualizan. AIR rechaza la misma consulta repetida dentro de los 5 minutos: si pasa (por ejemplo, con dos
  * "Sincronizar ahora" seguidos) se conserva el resultado anterior y se avisa, no se anota como falla.
+ * AIR no manda fotos con el stock y el precio: después de actualizarlos, a los productos vinculados que no tienen
+ * foto se les piden las de su ficha (q=get_meta) y se guarda una copia en la tienda (ver api/_shared/airFotos.ts).
  */
 
 export const config = { maxDuration: 60 };
@@ -107,6 +112,8 @@ interface Corrida {
   /** Las corridas anteriores al alta de AIR no lo traen. */
   air?: ResultadoDeMayorista;
   air_metadatos?: PruebaDeMetadatos;
+  /** La última vez que hubo productos de AIR sin foto para revisar, y qué pasó con ellos. */
+  air_fotos?: ResultadoDeFotosDeAir;
   recalculados: number | null;
   error_recalculo?: string;
   /** Descripciones de New Bytes que se completaron en esta corrida. */
@@ -281,13 +288,13 @@ async function correr(req: VercelRequest, res: VercelResponse) {
   const config = configuracionDe(valores);
   const anterior = ultimaDe(valores);
 
-  const [dolar, { resultado: elit, completa }, newbytes, { resultado: air, metadatos: metadatosDeAirNuevos }] = await Promise.all([
+  const [dolar, { resultado: elit, completa }, newbytes, { resultado: air, metadatos: metadatosDeAirNuevos, fotos: fotosDeAirNuevas }] = await Promise.all([
     config.dolar.activo ? actualizarDolar(config.dolar.tipo) : Promise.resolve<ResultadoDelDolar>({ estado: "apagado" }),
     config.elit.activa ? sincronizarElit(anterior, inicio + TIEMPO_PARA_CONSULTAR_MS) : Promise.resolve({ resultado: elitVacia("apagada"), completa: false }),
     config.newbytes.activa ? sincronizarNewBytes() : Promise.resolve(elitVacia("apagada")),
     config.air.activa
       ? sincronizarAir(config.air.depositos, anterior, inicio + TIEMPO_PARA_CONSULTAR_MS)
-      : Promise.resolve<{ resultado: ResultadoDeMayorista; metadatos?: PruebaDeMetadatos }>({ resultado: elitVacia("apagada") }),
+      : Promise.resolve<{ resultado: ResultadoDeMayorista; metadatos?: PruebaDeMetadatos; fotos?: ResultadoDeFotosDeAir }>({ resultado: elitVacia("apagada") }),
   ]);
 
   let recalculados: number | null = null;
@@ -318,6 +325,8 @@ async function correr(req: VercelRequest, res: VercelResponse) {
     air,
     // La prueba de metadatos no se repite en cada corrida: se conserva la última.
     ...(metadatosDeAirNuevos ?? anterior?.air_metadatos ? { air_metadatos: metadatosDeAirNuevos ?? anterior?.air_metadatos } : {}),
+    // Lo mismo con las fotos: si en esta corrida no había nada que revisar, queda el resultado de la última vez.
+    ...(fotosDeAirNuevas ?? anterior?.air_fotos ? { air_fotos: fotosDeAirNuevas ?? anterior?.air_fotos } : {}),
     recalculados,
     ...(errorRecalculo ? { error_recalculo: errorRecalculo } : {}),
     ...(descripcionesNuevas ? { descripciones: descripcionesNuevas } : {}),
@@ -592,7 +601,11 @@ async function probarMetadatosDeAir(anterior: Corrida | null, codigos: string[],
  * cambiosDeAir (api/_shared/airReglas.ts): el que AIR ya no devuelve queda sin stock y conserva el último costo;
  * el que viene en pesos sin cotización, o del que AIR no contestó nada confiable, no se toca.
  */
-async function sincronizarAir(depositos: DepositoDeAir[], anterior: Corrida | null, hasta: number): Promise<{ resultado: ResultadoDeMayorista; metadatos?: PruebaDeMetadatos }> {
+async function sincronizarAir(
+  depositos: DepositoDeAir[],
+  anterior: Corrida | null,
+  hasta: number,
+): Promise<{ resultado: ResultadoDeMayorista; metadatos?: PruebaDeMetadatos; fotos?: ResultadoDeFotosDeAir }> {
   if (!hayCredencialesDeAir()) return { resultado: elitVacia("sin_credenciales", "Faltan AIR_API_USER y AIR_API_PASS en Vercel.") };
   let vinculadas: FilaDeAir[] = [];
   try {
@@ -650,7 +663,9 @@ async function sincronizarAir(depositos: DepositoDeAir[], anterior: Corrida | nu
     };
     const conRespuesta = vinculadas.map((f) => String(f.external_id).trim()).filter((codigo) => lectura.articulos.has(claveDeCodigo(codigo)));
     const probado = conRespuesta.length > 0 ? await probarMetadatosDeAir(anterior, conRespuesta, hasta) : undefined;
-    return { resultado, metadatos: probado?.prueba };
+    // Con el stock y el precio ya guardados, las fotos: lo que falle acá no cambia el resultado de arriba.
+    const fotos = await fotosDeAir(vinculadas, hasta - MARGEN_DE_LAS_FOTOS_MS);
+    return { resultado, metadatos: probado?.prueba, ...(fotos ? { fotos } : {}) };
   } catch (e: unknown) {
     if (e instanceof ErrorDeAir && e.motivo === "espera") {
       // La misma consulta dentro de los 5 minutos: no es una falla. Vale lo que se leyó en la corrida anterior.
@@ -661,6 +676,50 @@ async function sincronizarAir(depositos: DepositoDeAir[], anterior: Corrida | nu
     }
     console.error("[sincronizacion] AIR:", mensaje(e));
     return { resultado: elitVacia("error", mensaje(e)) };
+  }
+}
+
+// ── Fotos de AIR ──────────────────────────────────────────────────────────────
+/** Las fotos terminan un poco antes que el resto de AIR: después todavía hay que subir la última y guardar. */
+const MARGEN_DE_LAS_FOTOS_MS = 4_000;
+/** Con menos tiempo que este por delante, las fotos quedan para la próxima corrida. */
+const TIEMPO_MINIMO_PARA_FOTOS_MS = 10_000;
+
+/**
+ * Completa las fotos de los productos de AIR que no tienen. Devuelve undefined si no había nada que revisar o no
+ * quedó tiempo: en ese caso la corrida conserva el resultado de la última vez. Nunca lanza un error.
+ */
+async function fotosDeAir(vinculadas: FilaDeAir[], hasta: number): Promise<ResultadoDeFotosDeAir | undefined> {
+  if (hasta - Date.now() < TIEMPO_MINIMO_PARA_FOTOS_MS) return undefined;
+  try {
+    const supabase = getSupabaseAdmin();
+    const pendientes = await productosDeAirSinFoto(
+      supabase,
+      vinculadas.map((f) => ({ productoId: f.product_id, codigo: String(f.external_id).trim() })),
+    );
+    if (pendientes.length === 0) return undefined;
+    return await completarFotosDeAir(pendientes, hasta, {
+      ficha: metadatosDeAir,
+      // El referente es el propio servidor de la foto: algunos solo las entregan a pedidos que vienen de su sitio.
+      bajar: (direccion, esperaMs) => descargarFoto(direccion, new URL(direccion).hostname, esperaMs),
+      guardar: (producto, fotos) => guardarFotosDeAir(supabase, producto, fotos),
+      anotar: (producto, marca) => anotarFotosDeAir(supabase, producto, marca),
+    });
+  } catch (e: unknown) {
+    console.error("[sincronizacion] Fotos de AIR:", mensaje(e));
+    return {
+      revisado_en: new Date().toISOString(),
+      estado: "error",
+      pendientes: 0,
+      completados: 0,
+      fotos: 0,
+      sin_fotos_en_air: 0,
+      fallidos: 0,
+      restantes: 0,
+      servidores: [],
+      muestra: [],
+      error: mensaje(e),
+    };
   }
 }
 

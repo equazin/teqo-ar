@@ -5,19 +5,10 @@
  * Acá va la misma cuenta para que el panel avise antes y con el nombre de cada producto: si cambia acá, tiene que
  * cambiar allá. El panel viejo guardaba "/placeholder.png" cuando un producto no tenía imagen: eso no es una foto.
  */
-const RELLENO = /(^|\/)placeholder[^/]*$/;
+import { esFotoReal, tieneFoto } from "../../../api/_shared/fotosReglas";
 
-/** Si una dirección es una foto de verdad: no vacía y no la imagen de relleno. */
-export function esFotoReal(url: unknown): url is string {
-  if (typeof url !== "string") return false;
-  const limpia = url.split("?")[0].split("#")[0].trim().toLowerCase();
-  return limpia !== "" && !RELLENO.test(limpia);
-}
-
-/** Si el producto tiene al menos una foto de verdad, en image o en images. */
-export function tieneFoto(producto: { image?: unknown; images?: unknown }): boolean {
-  return esFotoReal(producto.image) || (Array.isArray(producto.images) && producto.images.some(esFotoReal));
-}
+// La cuenta vive en api/_shared/fotosReglas.ts: la usa también el servidor al completar las fotos de AIR.
+export { esFotoReal, tieneFoto };
 
 /** La dirección a guardar en products.image: la foto, o nada. Nunca la imagen de relleno. */
 export function fotoParaGuardar(url: string | null | undefined): string {

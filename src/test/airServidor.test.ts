@@ -328,4 +328,42 @@ describe("AIR: cotización y metadatos", () => {
     alConsultar = (consulta) => (consulta === "login" ? ingresoBueno() : { cuerpo: "<html>Mantenimiento</html>" });
     await expect(metadatosDeAir("214402")).rejects.toMatchObject({ motivo: "respuesta" });
   });
+
+  it("no le pide a AIR la misma ficha dos veces en 5 minutos", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-22T15:00:00Z"));
+      let fichasPedidas = 0;
+      alConsultar = (consulta) => {
+        if (consulta === "login") return ingresoBueno();
+        fichasPedidas += 1;
+        return { cuerpo: { pictures: [{ source: `https://www.air-intra.com/fotos/${fichasPedidas}.jpg` }] } };
+      };
+      const primera = await metadatosDeAir("38283");
+      // La prueba de metadatos y el paso de las fotos pueden pedir la misma ficha en una corrida: va una sola consulta.
+      await expect(metadatosDeAir(" 38283 ")).resolves.toBe(primera);
+      expect(fichasPedidas).toBe(1);
+      // Otro código es otra consulta.
+      await metadatosDeAir("35865");
+      expect(fichasPedidas).toBe(2);
+      // Pasados los 5 minutos se vuelve a preguntar.
+      vi.setSystemTime(new Date("2026-12-22T15:05:01Z"));
+      await expect(metadatosDeAir("38283")).resolves.toEqual({ pictures: [{ source: "https://www.air-intra.com/fotos/3.jpg" }] });
+      expect(fichasPedidas).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("una ficha que falló no queda guardada: la próxima vez se vuelve a pedir", async () => {
+    let intentos = 0;
+    alConsultar = (consulta) => {
+      if (consulta === "login") return ingresoBueno();
+      intentos += 1;
+      return intentos === 1 ? { cuerpo: { error_id: 403, error_name: "Too many queries detected" } } : { cuerpo: { pictures: [] } };
+    };
+    await expect(metadatosDeAir("38283")).rejects.toMatchObject({ motivo: "espera" });
+    await expect(metadatosDeAir("38283")).resolves.toEqual({ pictures: [] });
+    expect(intentos).toBe(2);
+  });
 });

@@ -360,3 +360,61 @@ export function formaDeMetadatos(crudo: unknown): FormaDeMetadatos {
     textos: [...textos],
   };
 }
+
+// ── Fotos de la ficha (q=get_meta, pictures[].source) ─────────────────────────
+// La ficha de un artículo tiene la forma de una publicación de Mercado Libre: título, atributos, garantía y
+// pictures[].source, que son las direcciones de sus fotos. Acá solo se leen esas direcciones; bajarlas y
+// revisarlas es tarea del servidor (api/_shared/airFotos.ts).
+
+/** Cuántas fotos de AIR se guardan por producto, como máximo. */
+export const FOTOS_DE_AIR_POR_PRODUCTO = 5;
+
+/** Nombres de archivo de una imagen de relleno ("sin imagen", "no disponible"): eso no es una foto del producto. */
+const ARCHIVO_DE_RELLENO = /(^|[-_. ])(sin[-_ ]?(imagen|foto)|no[-_ ]?(imagen|image|foto|photo|disponible|available)|noimage|nophoto|placeholder)([-_. ]|$)/i;
+
+export interface FotosDeLaFicha {
+  /** Las direcciones para bajar, en el orden de AIR, sin repetir y siempre por https. */
+  direcciones: string[];
+  /** Cuántas entradas de pictures no se pueden usar: sin dirección, con una dirección incompleta o de relleno. */
+  descartadas: number;
+}
+
+function direccionDeFoto(valor: unknown): string | null {
+  if (typeof valor !== "string") return null;
+  const texto = valor.trim();
+  if (!texto || texto.length > 600) return null;
+  let url: URL;
+  try {
+    // Una dirección sin servidor ("fotos/1.jpg") no se puede completar: no se sabe de dónde cuelga.
+    url = new URL(texto.startsWith("//") ? `https:${texto}` : texto);
+  } catch {
+    return null;
+  }
+  if (url.protocol === "http:") url.protocol = "https:";
+  if (url.protocol !== "https:" || url.username || url.password) return null;
+  let archivo = url.pathname.split("/").pop() ?? "";
+  try {
+    archivo = decodeURIComponent(archivo);
+  } catch {
+    // Queda como vino.
+  }
+  return ARCHIVO_DE_RELLENO.test(archivo) ? null : url.href;
+}
+
+/**
+ * Las fotos que trae la ficha de un artículo de AIR. Solo cuentan las de pictures: una dirección suelta dentro de
+ * un texto de la ficha puede ser cualquier cosa. La respuesta puede venir como objeto o como lista de un objeto.
+ */
+export function fotosDeLaFichaDeAir(crudo: unknown, maximo = FOTOS_DE_AIR_POR_PRODUCTO): FotosDeLaFicha {
+  const ficha = Array.isArray(crudo) ? crudo.find((item) => item && typeof item === "object" && !Array.isArray(item)) : crudo;
+  const lista = ficha && typeof ficha === "object" ? (ficha as Record<string, unknown>).pictures : null;
+  const direcciones: string[] = [];
+  let descartadas = 0;
+  for (const item of Array.isArray(lista) ? lista : []) {
+    const valor = item && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>).source : item;
+    const direccion = direccionDeFoto(valor);
+    if (!direccion) descartadas += 1;
+    else if (!direcciones.includes(direccion) && direcciones.length < maximo) direcciones.push(direccion);
+  }
+  return { direcciones, descartadas };
+}

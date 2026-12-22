@@ -9,6 +9,7 @@ import {
   guardarSincronizacion,
   obtenerSincronizacion,
   sincronizarAhora,
+  textoDeFotosDeAir,
   type CorridaDeSincronizacion,
   type EstadoDeSincronizacion,
   type PruebaDeMetadatosDeAir,
@@ -214,7 +215,7 @@ export function SincronizacionAutomatica({ alTerminar }: { alTerminar: () => voi
           </div>
           <p className="text-xs text-muted-foreground">
             {estado.credenciales_air
-              ? "Actualiza los productos vinculados a AIR; el que AIR deja de informar queda sin stock. Un cambio de depósitos vale desde la próxima corrida."
+              ? "Actualiza los productos vinculados a AIR; el que AIR deja de informar queda sin stock. A los que no tienen foto les trae las que publica AIR. Un cambio de depósitos vale desde la próxima corrida."
               : "Faltan las credenciales de AIR en Vercel (AIR_API_USER y AIR_API_PASS)."}
           </p>
         </div>
@@ -231,6 +232,7 @@ export function SincronizacionAutomatica({ alTerminar }: { alTerminar: () => voi
             {ultima.newbytes && <p className="text-muted-foreground">{textoDeMayorista("New Bytes", ultima.newbytes)}</p>}
             {ultima.air && <p className="text-muted-foreground">{textoDeMayorista("AIR", ultima.air)}</p>}
             {ultima.air_metadatos && <p className="text-muted-foreground">{textoDeMetadatos(ultima.air_metadatos)}</p>}
+            {ultima.air_fotos && <p className="text-muted-foreground">{textoDeFotosDeAir(ultima.air_fotos, formatoFecha.format(new Date(ultima.air_fotos.revisado_en)))}</p>}
             <p className="text-muted-foreground">
               {ultima.error_recalculo ? `Recálculo: ${ultima.error_recalculo}.` : `${ultima.recalculados ?? 0} precios recalculados.`}
             </p>

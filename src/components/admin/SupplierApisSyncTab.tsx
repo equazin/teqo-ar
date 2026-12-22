@@ -1125,7 +1125,7 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
         <ul className="list-disc list-inside space-y-1">
           <li>Los productos equivalentes se buscan por SKU, part number, EAN/GTIN, external_id y similitud de nombre/marca.</li>
           <li>Los costos se comparan en USD base para que AIR y ELIT compitan en la misma moneda.</li>
-          <li>AIR se vincula a un producto existente solo si el número de parte o el EAN son idénticos; el resto entra como producto nuevo, sin foto y sin publicar. El costo de AIR incluye impuestos internos y el stock sale de los depósitos elegidos en Precios › Dólar.</li>
+          <li>AIR se vincula a un producto existente solo si el número de parte o el EAN son idénticos; el resto entra como producto nuevo, sin foto y sin publicar. Las fotos que publica AIR llegan solas en la actualización automática siguiente (o con Sincronizar ahora, en Precios › Dólar). El costo de AIR incluye impuestos internos y el stock sale de los depósitos elegidos en Precios › Dólar.</li>
           <li>El producto canonico sigue siendo editable desde admin: nombre, descripcion y categoria no se pisan en syncs posteriores.</li>
         </ul>
       </div>
@@ -1293,7 +1293,7 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
                           </div>
                         ) : (
                           <div className={`text-[11px] mt-0.5 ${dk("text-gray-600", "text-[#a3a3a3]")}`}>
-                            {previewSupplier === "air" ? "Producto nuevo: entra sin foto y sin publicar" : "Sin coincidencia automática"}
+                            {previewSupplier === "air" ? "Producto nuevo: entra sin publicar; las fotos de AIR llegan en la actualización automática" : "Sin coincidencia automática"}
                           </div>
                         )}
                         {item.unavailableReason ? (

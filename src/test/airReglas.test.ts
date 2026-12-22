@@ -6,6 +6,7 @@ import {
   depositosValidos,
   entranteDeAir,
   formaDeMetadatos,
+  fotosDeLaFichaDeAir,
   imagenesDeMetadatos,
   monedaDeAir,
   numeroDeAir,
@@ -276,5 +277,73 @@ describe("AIR: forma de los metadatos", () => {
     expect(formaDeMetadatos([{ clave: "Peso", valor: "1 kg" }])).toMatchObject({ tipo: "lista", campos: ["[].clave", "[].valor"], imagenes: 0 });
     expect(formaDeMetadatos("https://img.ejemplo.com.ar/a.png")).toMatchObject({ tipo: "texto", imagenes: 1, servidores: ["img.ejemplo.com.ar"] });
     expect(formaDeMetadatos(["https://img.ejemplo.com.ar/a.png", "https://img.ejemplo.com.ar/b.png"])).toMatchObject({ tipo: "lista", imagenes: 2 });
+  });
+});
+
+describe("AIR: las fotos de la ficha", () => {
+  // La forma que devuelve q=get_meta: la de una publicación de Mercado Libre.
+  const ficha = {
+    codiart: "38283",
+    title: "Gabinete",
+    texto: 'Ver <img src="https://otro.sitio.com/banner.jpg">',
+    attributes: [{ id: "BRAND", name: "Marca", value: "Gamemax" }],
+    pictures: [{ source: "https://www.air-intra.com/fotos/38283_1.jpg" }, { source: "https://www.air-intra.com/fotos/38283_2.jpg" }],
+  };
+
+  it("toma las direcciones de pictures, en orden, y nada de lo que aparece en los textos", () => {
+    expect(fotosDeLaFichaDeAir(ficha)).toEqual({
+      direcciones: ["https://www.air-intra.com/fotos/38283_1.jpg", "https://www.air-intra.com/fotos/38283_2.jpg"],
+      descartadas: 0,
+    });
+    // La respuesta también puede venir como una lista con la ficha adentro.
+    expect(fotosDeLaFichaDeAir([ficha]).direcciones).toHaveLength(2);
+  });
+
+  it("pasa todo a https, completa las que vienen sin protocolo y no repite", () => {
+    const { direcciones, descartadas } = fotosDeLaFichaDeAir({
+      pictures: [
+        { source: "http://www.air-intra.com/fotos/a.jpg" },
+        { source: "//www.air-intra.com/fotos/b.png" },
+        { source: " https://www.air-intra.com/fotos/a.jpg " },
+        "https://www.air-intra.com/fotos/con espacio.jpg",
+      ],
+    });
+    expect(direcciones).toEqual(["https://www.air-intra.com/fotos/a.jpg", "https://www.air-intra.com/fotos/b.png", "https://www.air-intra.com/fotos/con%20espacio.jpg"]);
+    expect(descartadas).toBe(0);
+  });
+
+  it("descarta lo que no es una dirección completa, lo que lleva usuario y las imágenes de relleno", () => {
+    const { direcciones, descartadas } = fotosDeLaFichaDeAir({
+      pictures: [
+        { source: "fotos/relativa.jpg" },
+        { source: "/fotos/sin-servidor.jpg" },
+        { source: "" },
+        { source: null },
+        { otra: "https://www.air-intra.com/fotos/x.jpg" },
+        { source: "ftp://www.air-intra.com/fotos/x.jpg" },
+        { source: "https://usuario:clave@www.air-intra.com/fotos/x.jpg" },
+        { source: "https://www.air-intra.com/fotos/sin_imagen.png" },
+        { source: "https://www.air-intra.com/fotos/no-disponible.jpg" },
+        { source: "https://www.air-intra.com/img/NoImage.jpg" },
+        { source: "https://www.air-intra.com/fotos/buena.jpg" },
+        42,
+      ],
+    });
+    expect(direcciones).toEqual(["https://www.air-intra.com/fotos/buena.jpg"]);
+    expect(descartadas).toBe(11);
+  });
+
+  it("no confunde un nombre de producto con una imagen de relleno", () => {
+    const fotos = ["https://www.air-intra.com/fotos/nomade-x1.jpg", "https://www.air-intra.com/fotos/casino-rgb.jpg", "https://www.air-intra.com/sin_imagen/38283.jpg"];
+    expect(fotosDeLaFichaDeAir({ pictures: fotos }).direcciones).toEqual(fotos);
+  });
+
+  it("guarda hasta el máximo y devuelve vacío cuando la ficha no trae fotos", () => {
+    const muchas = Array.from({ length: 9 }, (_, i) => ({ source: `https://www.air-intra.com/fotos/${i}.jpg` }));
+    expect(fotosDeLaFichaDeAir({ pictures: muchas }).direcciones).toHaveLength(5);
+    expect(fotosDeLaFichaDeAir({ pictures: muchas }, 2).direcciones).toEqual(["https://www.air-intra.com/fotos/0.jpg", "https://www.air-intra.com/fotos/1.jpg"]);
+    for (const vacia of [null, undefined, "", {}, [], { pictures: [] }, { pictures: null }, { pictures: "https://www.air-intra.com/a.jpg" }, "https://www.air-intra.com/a.jpg"]) {
+      expect(fotosDeLaFichaDeAir(vacia), JSON.stringify(vacia)).toEqual({ direcciones: [], descartadas: 0 });
+    }
   });
 });

@@ -88,6 +88,39 @@ export interface PruebaDeMetadatosDeAir {
   error?: string;
 }
 
+/** Qué pasó con las fotos de los productos de AIR la última vez que hubo alguno sin foto (api/_shared/airFotos.ts). */
+export interface ResultadoDeFotosDeAir {
+  revisado_en: string;
+  estado: "ok" | "parcial" | "error";
+  pendientes: number;
+  completados: number;
+  fotos: number;
+  sin_fotos_en_air: number;
+  fallidos: number;
+  restantes: number;
+  servidores: string[];
+  muestra: Array<{ id: number; fotos: number; ancho: number | null; alto: number | null; kb: number }>;
+  problema?: string;
+  error?: string;
+}
+
+/** El renglón de las fotos de AIR en el resultado de la corrida. `cuando` es la fecha de esa revisión, ya escrita. */
+export function textoDeFotosDeAir(f: ResultadoDeFotosDeAir, cuando: string): string {
+  const inicio = `Fotos de AIR (revisión del ${cuando})`;
+  const cuantos = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
+  const partes: string[] = [];
+  if (f.completados > 0) partes.push(`${cuantos(f.completados, "producto quedó", "productos quedaron")} con foto (${cuantos(f.fotos, "foto", "fotos")})`);
+  if (f.sin_fotos_en_air > 0) partes.push(`${cuantos(f.sin_fotos_en_air, "producto no tiene", "productos no tienen")} fotos en AIR`);
+  if (f.fallidos > 0) partes.push(`de ${cuantos(f.fallidos, "producto", "productos")} no se pudieron bajar y se reintenta en unas horas`);
+  if (f.restantes > 0) partes.push(`${cuantos(f.restantes, "producto queda", "productos quedan")} para la próxima corrida`);
+  const cierre = (texto: string | undefined) => (texto ? ` ${texto.replace(/\.$/, "")}.` : "");
+  if (f.estado === "error" && f.completados === 0) return `${inicio}: no se pudieron revisar.${cierre(f.error)}`;
+  if (partes.length === 0) return `${inicio}: no hubo nada para completar.`;
+  // El primer inconveniente solo aclara algo cuando un producto quedó sin fotos o sin poder bajarlas.
+  const aclaracion = f.sin_fotos_en_air > 0 || f.fallidos > 0 ? cierre(f.problema) : "";
+  return `${inicio}: ${partes.join("; ")}.${cierre(f.error)}${aclaracion}`;
+}
+
 export interface CorridaDeSincronizacion {
   empezo: string;
   termino: string;
@@ -99,6 +132,7 @@ export interface CorridaDeSincronizacion {
   /** Las corridas anteriores al alta de AIR no lo traen. */
   air?: ResultadoDeMayorista;
   air_metadatos?: PruebaDeMetadatosDeAir;
+  air_fotos?: ResultadoDeFotosDeAir;
   recalculados: number | null;
   error_recalculo?: string;
 }

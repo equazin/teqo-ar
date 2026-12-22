@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   compacto,
@@ -5,11 +7,15 @@ import {
   elegirFotos,
   esCodigoParaBuscar,
   esDelFabricante,
+  esFotoReal,
   esIpInterna,
   marcaEnElNombre,
+  medidasDeFoto,
+  motivoParaNoUsarFoto,
   nombreDelDominio,
   puntajeDeFoto,
   servidorDe,
+  tieneFoto,
   tipoDeFoto,
   type CandidatoDeFoto,
   type ProductoParaFotos,
@@ -188,5 +194,83 @@ describe("fotos: la descarga", () => {
     for (const ip of ["8.8.8.8", "172.32.0.1", "172.15.0.1", "100.63.0.1", "192.169.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"]) {
       expect(esIpInterna(ip), ip).toBe(false);
     }
+  });
+});
+
+describe("fotos: las medidas de una imagen", () => {
+  const deBase64 = (texto: string) => new Uint8Array(Buffer.from(texto, "base64"));
+  const delRepositorio = (ruta: string) => new Uint8Array(readFileSync(resolve(process.cwd(), ruta)));
+  /** Un PNG al que solo le importa el encabezado: firma y primer bloque con el ancho y el alto. */
+  const png = (ancho: number, alto: number, relleno = 0) => {
+    const bytes = new Uint8Array(33 + relleno);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    new DataView(bytes.buffer).setUint32(16, ancho);
+    new DataView(bytes.buffer).setUint32(20, alto);
+    return bytes;
+  };
+  // Imágenes de verdad, de un solo color, hechas con un codificador real.
+  const WEBP_SIN_PERDIDA_640_480 = "UklGRjAAAABXRUJQVlA4TCQAAAAvf8J3AAfQhaJXpf8BAUnS//9hRP8z/vOf//znP//5z3/+fwA=";
+  const WEBP_CON_PERDIDA_416_208 =
+    "UklGRuIAAABXRUJQVlA4INYAAABwFQCdASqgAdAAP83m8XO/uDOsoCgD8DmJaW7hd2EbQAwwi5OQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2Tkf88nIe+2TkPfbJyP+eTkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbHAAA/v8kr6b1/9St+uij+zdZQmmt0K8+/AmUFAAAAAAAAAAA";
+  const WEBP_CON_TRANSPARENCIA_416_208 =
+    "UklGRjABAABXRUJQVlA4WAoAAAAQAAAAnwEAzwAAQUxQSBwAAAABDzD/ERFCaQACjOj/t1ckov8TgGopcf/f/4srVlA4IO4AAAAwFQCdASqgAdAAP83m8XO/uDOsoCgD8DmJaW7hd1AAE9gHvtk5D32ych77ZOQ99snIe+2TkPfbMZae2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkN4AP7/ZF/4ed/er//UrfroosGXgb/xg1IRxQjihHFCOKEcUI4oRxRj9RWDThFQBPKExs4EAAAAAAAAAAAA";
+
+  it("lee el ancho y el alto de un JPG, un PNG y los tres formatos de WEBP", () => {
+    expect(medidasDeFoto(delRepositorio("public/fotos/asus-prime-b760m-a-ax6-ii/1.jpg"))).toEqual({ ancho: 1000, alto: 1000 });
+    expect(medidasDeFoto(delRepositorio("public/marca/teqo-logo-blanco.png"))).toEqual({ ancho: 540, alto: 234 });
+    expect(medidasDeFoto(png(1200, 800))).toEqual({ ancho: 1200, alto: 800 });
+    expect(medidasDeFoto(deBase64(WEBP_SIN_PERDIDA_640_480))).toEqual({ ancho: 640, alto: 480 });
+    expect(medidasDeFoto(deBase64(WEBP_CON_PERDIDA_416_208))).toEqual({ ancho: 416, alto: 208 });
+    expect(medidasDeFoto(deBase64(WEBP_CON_TRANSPARENCIA_416_208))).toEqual({ ancho: 416, alto: 208 });
+  });
+
+  it("en un JPG no toma las medidas de la miniatura que va adentro de los datos de la cámara", () => {
+    const foto = delRepositorio("public/fotos/asus-prime-b760m-a-ax6-ii/1.jpg");
+    // Un bloque de datos de cámara (APP1) con otro JPG entero adentro: el encabezado de un JPG de 160 × 120.
+    const miniatura = [0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x78, 0x00, 0xa0, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01];
+    const contenido = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00, ...miniatura];
+    const bloque = [0xff, 0xe1, (contenido.length + 2) >> 8, (contenido.length + 2) & 0xff, ...contenido];
+    const conMiniatura = new Uint8Array([...foto.slice(0, 2), ...bloque, ...foto.slice(2)]);
+    expect(medidasDeFoto(conMiniatura)).toEqual({ ancho: 1000, alto: 1000 });
+  });
+
+  it("devuelve null cuando no puede leerlas", () => {
+    expect(medidasDeFoto(new Uint8Array([]))).toBeNull();
+    expect(medidasDeFoto(new TextEncoder().encode("<html>no soy una foto</html>"))).toBeNull();
+    // Encabezados cortados o sin el bloque de las medidas.
+    expect(medidasDeFoto(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xd9]))).toBeNull();
+    expect(medidasDeFoto(png(1200, 800).slice(0, 20))).toBeNull();
+    expect(medidasDeFoto(png(0, 800))).toBeNull();
+    expect(medidasDeFoto(deBase64(WEBP_SIN_PERDIDA_640_480).slice(0, 22))).toBeNull();
+  });
+
+  it("no acepta como foto de producto una imagen chica", () => {
+    expect(motivoParaNoUsarFoto(png(1000, 1000))).toBeNull();
+    expect(motivoParaNoUsarFoto(png(400, 200))).toBeNull();
+    expect(motivoParaNoUsarFoto(png(1200, 300))).toBeNull();
+    expect(motivoParaNoUsarFoto(png(399, 399))).toBe("La imagen mide 399 × 399: es muy chica para ser la foto de un producto.");
+    expect(motivoParaNoUsarFoto(png(1200, 199))).toContain("1200 × 199");
+    expect(motivoParaNoUsarFoto(png(120, 90))).toContain("es muy chica");
+    // Sin poder leer las medidas decide el peso: un JPG de 3 bytes útiles no es una foto; uno de 20 KB se acepta.
+    expect(motivoParaNoUsarFoto(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]))).toContain("pesa muy poco");
+    const pesada = new Uint8Array(20 * 1024);
+    pesada.set([0xff, 0xd8, 0xff, 0xd9]);
+    expect(motivoParaNoUsarFoto(pesada)).toBeNull();
+  });
+});
+
+describe("fotos: si un producto tiene foto", () => {
+  it("no cuenta lo vacío ni la imagen de relleno del panel viejo", () => {
+    for (const url of ["https://teqo.com.ar/fotos/a/1.jpg", "/fotos/a/1.jpg", "https://x.supabase.co/storage/v1/object/public/products/air/3018/1-ab12.jpg"]) {
+      expect(esFotoReal(url), url).toBe(true);
+    }
+    for (const url of ["", "   ", null, undefined, 7, "/placeholder.png", "https://teqo.com.ar/placeholder.svg?v=2", "/img/Placeholder-producto.jpg#x"]) {
+      expect(esFotoReal(url), String(url)).toBe(false);
+    }
+    expect(tieneFoto({ image: "", images: [] })).toBe(false);
+    expect(tieneFoto({ image: "/placeholder.png", images: ["", "/placeholder.png"] })).toBe(false);
+    expect(tieneFoto({ image: null, images: ["/placeholder.png", "https://teqo.com.ar/fotos/a/1.jpg"] })).toBe(true);
+    expect(tieneFoto({ image: "https://teqo.com.ar/fotos/a/1.jpg", images: null })).toBe(true);
+    expect(tieneFoto({})).toBe(false);
   });
 });

@@ -53,9 +53,10 @@ export function hayCredencialesDeAir(): boolean {
   return Boolean((usuario && clave) || tokenFijo());
 }
 
-/** Para las pruebas: olvida el ingreso guardado. */
+/** Para las pruebas: olvida el ingreso guardado y las fichas recién pedidas. */
 export function olvidarSesionDeAir(): void {
   sesion = null;
+  fichas.clear();
 }
 
 /**
@@ -290,7 +291,26 @@ export async function cotizacionDeAir(): Promise<number | null> {
   }
 }
 
-/** Los metadatos de un artículo (q=get_meta). La documentación de AIR no dice qué devuelve. */
+const ESPERA_ENTRE_CONSULTAS_IGUALES_MS = 5 * 60_000;
+/** Las fichas pedidas hace menos de 5 minutos, por código: AIR rechaza la misma consulta repetida en ese lapso. */
+const fichas = new Map<string, { hasta: number; promesa: Promise<unknown> }>();
+
+/**
+ * La ficha de un artículo (q=get_meta): título, atributos, garantía y las direcciones de sus fotos en
+ * pictures[].source, con la forma de una publicación de Mercado Libre. La documentación de AIR nombra la consulta
+ * pero no dice qué devuelve. Si la misma ficha se pidió hace menos de 5 minutos, devuelve esa respuesta en vez de
+ * volver a preguntar; una consulta que falló no se guarda.
+ */
 export async function metadatosDeAir(codigo: string, esperaMs = 10_000): Promise<unknown> {
-  return pedirAAir(`get_meta&codiart=${encodeURIComponent(codigo)}`, {}, esperaMs);
+  const clave = codigo.trim();
+  const ahora = Date.now();
+  const guardada = fichas.get(clave);
+  if (guardada && guardada.hasta > ahora) return guardada.promesa;
+  if (fichas.size > 300) for (const [otra, ficha] of fichas) if (ficha.hasta <= ahora) fichas.delete(otra);
+  const promesa = pedirAAir(`get_meta&codiart=${encodeURIComponent(clave)}`, {}, esperaMs);
+  fichas.set(clave, { hasta: ahora + ESPERA_ENTRE_CONSULTAS_IGUALES_MS, promesa });
+  promesa.catch(() => {
+    if (fichas.get(clave)?.promesa === promesa) fichas.delete(clave);
+  });
+  return promesa;
 }

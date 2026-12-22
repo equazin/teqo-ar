@@ -77,6 +77,10 @@ pedidos, los pagos y la auditoría.
   módulo `sincronizacion`). AIR se enciende y se le eligen los depósitos que cuentan como stock en Precios › Dólar; sus
   credenciales van en Vercel (`AIR_API_USER` y `AIR_API_PASS`). Un producto de AIR se vincula a uno existente solo por
   número de parte o código de barras idéntico; el resto entra sin publicar. Reglas: `api/_shared/airReglas.ts`.
+  AIR no manda fotos con el stock: en cada corrida, a los productos vinculados que no tienen foto se les piden las de
+  su ficha (`q=get_meta`, campo `pictures[].source`), se revisa que sean imágenes de un tamaño que sirva y se guarda
+  una copia en el depósito `products` (carpeta `air/`). Nunca pisa una foto ya cargada. Hasta 12 productos por
+  corrida; lo que AIR no tiene se vuelve a preguntar a los 7 días (`api/_shared/airFotos.ts`).
 - Fotos: un producto sin foto no se puede publicar (lo impide la base, migración 164; la imagen de relleno no cuenta).
   La pantalla Imágenes del panel busca fotos oficiales por marca y número de parte, solo en el sitio del fabricante
   (`api/image-finder.ts`, con sesión de administrador o vendedor y la clave `SERPER_API_KEY`); cada foto la aprueba una

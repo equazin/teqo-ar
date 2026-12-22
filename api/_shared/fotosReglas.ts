@@ -273,6 +273,99 @@ export function tipoDeFoto(bytes: Uint8Array): TipoDeFoto | null {
 
 export const EXTENSION_DE_FOTO: Record<TipoDeFoto, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
 
+export interface MedidasDeFoto {
+  ancho: number;
+  alto: number;
+}
+
+const medidas = (ancho: number, alto: number): MedidasDeFoto | null => (ancho > 0 && alto > 0 ? { ancho, alto } : null);
+
+/** El ancho y el alto de un JPG, un PNG o un WEBP, leídos de su encabezado. null si no se pueden leer. */
+export function medidasDeFoto(bytes: Uint8Array): MedidasDeFoto | null {
+  const tipo = tipoDeFoto(bytes);
+  const de16 = (i: number) => (bytes[i] << 8) | bytes[i + 1];
+  const de32 = (i: number) => ((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0;
+
+  if (tipo === "image/png") {
+    // Las medidas van en el primer bloque (IHDR), después de la firma.
+    const esIhdr = bytes.length >= 24 && bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52;
+    return esIhdr ? medidas(de32(16), de32(20)) : null;
+  }
+
+  if (tipo === "image/jpeg") {
+    // Se salta de bloque en bloque hasta el que trae las medidas (SOF). Así no se confunde con la miniatura
+    // que algunas cámaras guardan adentro de los datos EXIF.
+    let i = 2;
+    while (i + 3 < bytes.length) {
+      if (bytes[i] !== 0xff || bytes[i + 1] === 0xff) {
+        i += 1;
+        continue;
+      }
+      const marca = bytes[i + 1];
+      if (marca === 0xd8 || marca === 0x01 || (marca >= 0xd0 && marca <= 0xd7)) {
+        i += 2;
+        continue;
+      }
+      // Fin de la imagen o comienzo de los datos sin haber pasado por las medidas.
+      if (marca === 0xd9 || marca === 0xda) return null;
+      const largo = de16(i + 2);
+      if (largo < 2) return null;
+      if (marca >= 0xc0 && marca <= 0xcf && marca !== 0xc4 && marca !== 0xc8 && marca !== 0xcc) {
+        return i + 8 < bytes.length ? medidas(de16(i + 7), de16(i + 5)) : null;
+      }
+      i += 2 + largo;
+    }
+    return null;
+  }
+
+  if (tipo === "image/webp" && bytes.length >= 30) {
+    const formato = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+    if (formato === "VP8X") {
+      return medidas(1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16)), 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16)));
+    }
+    if (formato === "VP8L" && bytes[20] === 0x2f) {
+      return medidas(1 + (((bytes[22] & 0x3f) << 8) | bytes[21]), 1 + (((bytes[24] & 0x0f) << 10) | (bytes[23] << 2) | ((bytes[22] & 0xc0) >> 6)));
+    }
+    if (formato === "VP8 " && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+      return medidas((bytes[26] | (bytes[27] << 8)) & 0x3fff, (bytes[28] | (bytes[29] << 8)) & 0x3fff);
+    }
+  }
+  return null;
+}
+
+/** Una foto de producto tiene que medir al menos esto: más chica es un ícono o una miniatura. */
+export const LADO_MAYOR_MINIMO = 400;
+export const LADO_MENOR_MINIMO = 200;
+/** Si no se pueden leer las medidas, por debajo de este peso no se la toma por una foto. */
+const PESO_MINIMO_SIN_MEDIDAS = 15 * 1024;
+
+/** Por qué una imagen no sirve como foto de un producto de la tienda, o null si sirve. */
+export function motivoParaNoUsarFoto(bytes: Uint8Array): string | null {
+  const medida = medidasDeFoto(bytes);
+  if (!medida) return bytes.length < PESO_MINIMO_SIN_MEDIDAS ? "No se pudieron leer las medidas de la imagen y pesa muy poco para ser una foto." : null;
+  const chica = Math.max(medida.ancho, medida.alto) < LADO_MAYOR_MINIMO || Math.min(medida.ancho, medida.alto) < LADO_MENOR_MINIMO;
+  return chica ? `La imagen mide ${medida.ancho} × ${medida.alto}: es muy chica para ser la foto de un producto.` : null;
+}
+
+// ── Si un producto tiene foto ─────────────────────────────────────────────────
+// La misma cuenta que hace la base para no dejar publicar sin foto (migración 164, función tienda_tiene_foto):
+// si cambia acá, tiene que cambiar allá. El panel viejo guardaba "/placeholder.png" cuando un producto no tenía
+// imagen: eso no es una foto.
+
+const RELLENO = /(^|\/)placeholder[^/]*$/;
+
+/** Si una dirección es una foto de verdad: no vacía y no la imagen de relleno. */
+export function esFotoReal(url: unknown): url is string {
+  if (typeof url !== "string") return false;
+  const limpia = url.split("?")[0].split("#")[0].trim().toLowerCase();
+  return limpia !== "" && !RELLENO.test(limpia);
+}
+
+/** Si el producto tiene al menos una foto de verdad, en image o en images. */
+export function tieneFoto(producto: { image?: unknown; images?: unknown }): boolean {
+  return esFotoReal(producto.image) || (Array.isArray(producto.images) && producto.images.some(esFotoReal));
+}
+
 /**
  * Si una dirección IP es de una red interna o reservada: el servidor nunca descarga de ahí, aunque la dirección
  * figure en una sugerencia. Cubre IPv4, IPv6 y las IPv4 escritas dentro de una IPv6.
