@@ -1,4 +1,5 @@
 import { nombreDelMedio } from "./medios.js";
+import { fechaLarga } from "./preventa.js";
 
 /**
  * Emails al comprador de la tienda. En español rioplatense, con voseo, sin signos
@@ -152,6 +153,49 @@ export function carritoSinTerminarHTML(params: { nombre: string | null; lineas: 
     ${nota("El precio y el stock son los del momento en que comprás. Si tenés alguna duda, respondé este email.")}
     ${nota(`Es el único recordatorio de este carrito. Si no querés que lo guardemos, <a href="${escapar(params.enlaceParaOlvidar)}" style="color:#676B73;">borralo acá</a>.`)}`;
   return base("Tu compra quedó sin terminar", cuerpo);
+}
+
+/** La foto del producto en los avisos de llegada. Solo direcciones https: lo demás no se muestra. */
+function fotoDelProducto(imagen: string | null, nombre: string): string {
+  if (!imagen || !/^https:\/\/[^\s"'<>]+$/.test(imagen)) return "";
+  return `<p style="margin:16px 0;"><img src="${escapar(imagen)}" alt="${escapar(nombre)}" width="220" style="display:block;max-width:220px;width:100%;height:auto;border:1px solid #D5D7DC;border-radius:16px;"></p>`;
+}
+
+/**
+ * A quien pidió «Avisame cuando llegue». `stock`: el producto ya se puede comprar y el pedido de aviso se cierra.
+ * `preventa`: todavía no tiene stock, pero se puede comprar en preventa; el pedido sigue abierto para el aviso de stock.
+ * Va sin precio: el que vale es el del momento de la compra.
+ */
+export function avisoDeLlegadaHTML(params: {
+  tipo: "stock" | "preventa";
+  producto: string;
+  imagen: string | null;
+  /** Solo en la preventa: desde qué fecha se despacha ("2027-01-15"). */
+  preventaFecha: string | null;
+  enlace: string;
+  /** Solo en la preventa: para no recibir el aviso de stock que falta. */
+  enlaceDeBaja: string | null;
+}): string {
+  const producto = `<strong>${escapar(params.producto)}</strong>`;
+  if (params.tipo === "preventa") {
+    const despacho = params.preventaFecha ? ` Se despacha desde el ${escapar(fechaLarga(params.preventaFecha))}.` : "";
+    const cuerpo = `
+    ${parrafo(`Hola, nos pediste que te avisáramos por ${producto}. Todavía no tiene stock, pero ya se puede comprar en preventa.${despacho}`)}
+    ${fotoDelProducto(params.imagen, params.producto)}
+    ${boton(params.enlace, "Ver el producto")}
+    ${nota("Las unidades de la preventa no quedan reservadas con este aviso: se venden por orden de compra, con el precio de ese momento.")}
+    ${nota(
+      `Cuando tenga stock te avisamos una vez más.${params.enlaceDeBaja ? ` Si no querés ese aviso, <a href="${escapar(params.enlaceDeBaja)}" style="color:#676B73;">cancelalo acá</a>.` : ""}`,
+    )}`;
+    return base("Ya se puede comprar en preventa", cuerpo);
+  }
+  const cuerpo = `
+    ${parrafo(`Hola, nos pediste que te avisáramos por ${producto}: ya tiene stock.`)}
+    ${fotoDelProducto(params.imagen, params.producto)}
+    ${boton(params.enlace, "Ver el producto")}
+    ${nota("Las unidades no quedan reservadas con este aviso: el precio y el stock son los del momento en que comprás.")}
+    ${nota("Es el último aviso por este producto. Si tenés alguna duda, respondé este email.")}`;
+  return base("Ya tiene stock", cuerpo);
 }
 
 export function pagoAcreditadoHTML(params: { numero: string; nombre: string; total: number; demora: string | null; enlace: string }): string {

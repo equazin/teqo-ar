@@ -134,7 +134,9 @@ GRANT EXECUTE ON FUNCTION public.tienda_preventa_de(integer[]) TO service_role;
 -- ── 3. Los entrantes de los mayoristas, al producto ──────────────────────────
 -- La llama la actualización automática después de guardar las filas de AIR. Si AIR deja de informar unidades en
 -- camino, la preventa se apaga: lo que ya se vendió queda en sus pedidos, con su fecha.
-CREATE OR REPLACE FUNCTION public.tienda_pasar_entrantes(p_ids integer[])
+-- Sin lista revisa todo lo que tiene o tenía entrantes, así un producto al que se le borra el vínculo con el
+-- mayorista no queda con unidades en camino que ya nadie actualiza.
+CREATE OR REPLACE FUNCTION public.tienda_pasar_entrantes(p_ids integer[] DEFAULT NULL)
 RETURNS integer
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -143,11 +145,16 @@ AS $$
 DECLARE
   v_cambiados integer;
 BEGIN
-  WITH entrante AS (
-    SELECT ps.product_id, coalesce(sum(ps.stock_entrante) FILTER (WHERE ps.active), 0)::integer AS unidades
-    FROM product_suppliers ps
-    WHERE ps.product_id = ANY (p_ids)
-    GROUP BY ps.product_id
+  WITH candidatos AS (
+    SELECT unnest(p_ids) AS id WHERE p_ids IS NOT NULL
+    UNION
+    SELECT p.id FROM products p WHERE p_ids IS NULL AND (p.stock_entrante <> 0 OR p.preventa_activa)
+    UNION
+    SELECT ps.product_id FROM product_suppliers ps WHERE p_ids IS NULL AND ps.active AND ps.stock_entrante > 0
+  ), entrante AS (
+    SELECT c.id AS product_id,
+           coalesce((SELECT sum(ps.stock_entrante) FROM product_suppliers ps WHERE ps.product_id = c.id AND ps.active), 0)::integer AS unidades
+    FROM candidatos c
   )
   UPDATE products p
   SET stock_entrante     = e.unidades,

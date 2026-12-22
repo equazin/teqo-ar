@@ -133,6 +133,7 @@ interface FilaDeProveedor {
   external_id: string | null;
   cost_price: number | string | null;
   stock_available: number | null;
+  stock_entrante: number | null;
   active: boolean;
   last_synced_at: string | null;
 }
@@ -495,7 +496,7 @@ async function filasDelProveedor(nombreNormalizado: string): Promise<FilaDeProve
   for (let desde = 0; ; desde += 1000) {
     const { data, error } = await supabase
       .from("product_suppliers")
-      .select("id, product_id, supplier_id, external_id, cost_price, stock_available, active, last_synced_at")
+      .select("id, product_id, supplier_id, external_id, cost_price, stock_available, stock_entrante, active, last_synced_at")
       .eq("supplier_id", proveedor.id)
       .order("id", { ascending: true })
       .range(desde, desde + 999);
@@ -643,13 +644,17 @@ async function sincronizarAir(
       const { error } = await supabase.rpc("reconciliar_costos_y_stock", { p_ids: cambios.cambiados });
       if (error) throw new Error(`No se pudieron pasar costo y stock a los productos: ${error.message}`);
     }
+    // Las unidades en camino, al producto. Va sin lista: revisa todo lo que tiene o tenía entrantes, y apaga la
+    // preventa del que AIR dejó de informar. Si falla, la corrida falla: no se vende en preventa con un dato viejo.
+    const { error: errorDeEntrantes } = await supabase.rpc("tienda_pasar_entrantes");
+    if (errorDeEntrantes) throw new Error(`No se pudieron pasar las unidades en camino a los productos: ${errorDeEntrantes.message}`);
 
     const notas: string[] = [];
     const pendientes = cambios.sinNoticias - cambios.vencidos;
     if (cambios.vencidos > 0) {
-      notas.push(`${cambios.vencidos} ${cambios.vencidos === 1 ? "producto quedó" : "productos quedaron"} sin stock: AIR no los informa hace más de ${HORAS_SIN_NOTICIAS} horas`);
+      notas.push(`${cambios.vencidos} ${cambios.vencidos === 1 ? "producto quedó" : "productos quedaron"} sin stock ni unidades en camino: AIR no los informa hace más de ${HORAS_SIN_NOTICIAS} horas`);
     }
-    if (pendientes > 0) notas.push(`AIR no contestó por ${pendientes} ${pendientes === 1 ? "producto" : "productos"} con stock: no se ${pendientes === 1 ? "tocó" : "tocaron"}`);
+    if (pendientes > 0) notas.push(`AIR no contestó por ${pendientes} ${pendientes === 1 ? "producto" : "productos"} con stock o unidades en camino: no se ${pendientes === 1 ? "tocó" : "tocaron"}`);
     if (lectura.corte === "espera") notas.push("AIR pidió esperar 5 minutos entre consultas: el resto sigue en la próxima corrida");
     else if (lectura.corte) notas.push("AIR dejó de responder antes de terminar");
     const resultado: ResultadoDeMayorista = {

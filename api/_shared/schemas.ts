@@ -359,6 +359,17 @@ export const pedidoDelPanelSchema = pedidoDeLaTiendaSchema.omit({ cupon: true, c
 
 export type PedidoDelPanel = z.infer<typeof pedidoDelPanelSchema>;
 
+// ── Aviso de llegada (lo pide quien mira un producto que todavía no se puede comprar) ──
+/** El del enlace del mail, para dejar de recibir el aviso. */
+export const tokenDeAvisoSchema = z.string().regex(/^[0-9a-f]{64}$/, "no es válido");
+
+export const avisoDeLlegadaSchema = z.object({
+  product_id: z.coerce.number().int().positive().max(2_147_483_647),
+  email: z.string().trim().toLowerCase().email().max(320),
+  /** Campo trampa: las personas no lo ven; si viene con algo, lo completó un programa. */
+  sitio: z.string().max(200).optional(),
+});
+
 // ── Recordatorio de un carrito sin terminar (lo pide el comprador en el checkout) ──
 /** El del navegador que guardó el carrito (para borrarlo) o el del enlace del email (para retomarlo o borrarlo). */
 export const tokenDeCarritoSchema = z.string().regex(/^[0-9a-f]{48}$/, "no es válido");

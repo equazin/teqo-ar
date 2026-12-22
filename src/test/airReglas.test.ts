@@ -5,6 +5,7 @@ import {
   claveDeCodigo,
   depositosValidos,
   entranteDeAir,
+  entranteDeAirEn,
   formaDeMetadatos,
   fotosDeLaFichaDeAir,
   imagenesDeMetadatos,
@@ -90,6 +91,24 @@ describe("AIR: depósitos", () => {
   it("suma lo que está por entrar a cualquier depósito", () => {
     expect(entranteDeAir(estabilizador)).toBe(4);
   });
+
+  it("para la preventa cuenta solo lo que entra a los depósitos elegidos", () => {
+    // Las 4 unidades entran a Lugano: con Rosario solo, no hay nada para ofrecer.
+    expect(entranteDeAirEn(estabilizador, ["ros"])).toBe(0);
+    expect(entranteDeAirEn(estabilizador, ["ros", "lug"])).toBe(4);
+    expect(entranteDeAirEn(estabilizador, [])).toBe(0);
+    const aRosario = { ...estabilizador, ros: { disponible: 0, entrante: "6.0000" }, air: { disponible: 0, entrante: 10 } };
+    // El total general repite lo de los depósitos: no se suma encima.
+    expect(entranteDeAirEn(aRosario, ["ros"])).toBe(6);
+    expect(entranteDeAirEn(aRosario, ["ros", "lug"])).toBe(10);
+  });
+
+  it("si AIR informa los entrantes solo en el total general, vale ese total", () => {
+    const sinRepartir: ArticuloDeAir = { codigo: "9", precio: 10, ros: { disponible: 0, entrante: 0 }, lug: { disponible: 0 }, air: { disponible: 0, entrante: 12 } };
+    expect(entranteDeAirEn(sinRepartir, ["ros"])).toBe(12);
+    expect(entranteDeAirEn({ codigo: "9", precio: 10, air: { entrante: -3 } }, ["ros"])).toBe(0);
+    expect(entranteDeAirEn({ codigo: "9", precio: 10 }, ["ros"])).toBe(0);
+  });
 });
 
 describe("AIR: costo de un artículo", () => {
@@ -103,10 +122,16 @@ describe("AIR: costo de un artículo", () => {
         source_currency: "USD",
         source_exchange_rate: 1480,
         stock_available: 63,
+        stock_entrante: 0,
         active: true,
         lead_time_days: 0,
       },
     });
+  });
+
+  it("lee las unidades en camino a los depósitos elegidos", () => {
+    const leido = camposDeAir({ ...estabilizador, ros: { disponible: 0, entrante: 15 } }, { cotizacion: 1480, depositos: ["ros"] });
+    expect(leido).toMatchObject({ ok: true, campos: { stock_available: 0, stock_entrante: 15 } });
   });
 
   it("suma el impuesto interno, que no es crédito fiscal", () => {
@@ -195,7 +220,7 @@ describe("AIR: qué se escribe después de una lectura", () => {
     );
     expect(cambios.noEncontrados).toBe(3);
     expect(cambios.sinStock).toEqual([
-      { id: "fila-201", product_id: 201, supplier_id: "air", last_synced_at: ahora.toISOString(), updated_at: ahora.toISOString(), stock_available: 0 },
+      { id: "fila-201", product_id: 201, supplier_id: "air", last_synced_at: ahora.toISOString(), updated_at: ahora.toISOString(), stock_available: 0, stock_entrante: 0 },
       expect.objectContaining({ id: "fila-202", stock_available: 0 }),
       expect.objectContaining({ id: "fila-203", stock_available: 0 }),
     ]);
@@ -234,6 +259,29 @@ describe("AIR: qué se escribe después de una lectura", () => {
     expect(cambios.sinStock).toEqual([expect.objectContaining({ id: "fila-502", stock_available: 0 })]);
     expect(cambios.cambiados).toEqual([502]);
     expect(cambios.noEncontrados).toBe(0);
+  });
+
+  it("guarda las unidades en camino aunque no cambien el costo ni el stock", () => {
+    const enCamino: ArticuloDeAir = { codigo: "601", precio: 10, moneda: "DOL", ros: { disponible: 5, entrante: 8 } };
+    const cambios = cambiosDeAir([fila({ external_id: "601", stock_entrante: 0 })], lectura([enCamino], ["601"]), opciones);
+    expect(cambios.encontradas).toEqual([expect.objectContaining({ id: "fila-601", stock_available: 5, stock_entrante: 8 })]);
+    // El costo y el stock son los mismos: los entrantes se pasan al producto aparte, para todos.
+    expect(cambios.cambiados).toEqual([]);
+  });
+
+  it("cuida también las unidades en camino cuando AIR no contesta", () => {
+    const filas = [
+      fila({ external_id: "701", last_synced_at: hace(3), stock_available: 0, stock_entrante: 6 }),
+      fila({ external_id: "702", last_synced_at: hace(49), stock_available: 0, stock_entrante: 6 }),
+      fila({ external_id: "703", last_synced_at: hace(49), stock_available: 0, stock_entrante: 0 }),
+    ];
+    const cambios = cambiosDeAir(filas, lectura([], [], ["701", "702", "703"]), opciones);
+    // 701 espera; 702 venció y pierde los entrantes; 703 no tenía nada que cuidar.
+    expect(cambios.sinNoticias).toBe(2);
+    expect(cambios.vencidos).toBe(1);
+    expect(cambios.sinStock).toEqual([expect.objectContaining({ id: "fila-702", stock_available: 0, stock_entrante: 0 })]);
+    // Su stock ya era 0: no hay costo ni stock que pasarle al producto.
+    expect(cambios.cambiados).toEqual([]);
   });
 
   it("saltea las filas sin código", () => {

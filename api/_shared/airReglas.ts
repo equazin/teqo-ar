@@ -64,6 +64,8 @@ export interface CamposDeAir {
   source_currency: "USD" | "ARS";
   source_exchange_rate: number | null;
   stock_available: number;
+  /** Unidades en camino a los depósitos que cuentan: son las que se pueden ofrecer en preventa. */
+  stock_entrante: number;
   active: boolean;
   lead_time_days: number;
 }
@@ -142,6 +144,19 @@ export function entranteDeAir(articulo: ArticuloDeAir): number {
 }
 
 /**
+ * Lo que está por entrar a los depósitos elegidos, los mismos que cuentan como stock: son las unidades que se
+ * pueden ofrecer en preventa. Si AIR no reparte los entrantes por depósito y los informa solo en el total general,
+ * vale ese total.
+ */
+export function entranteDeAirEn(articulo: ArticuloDeAir, depositos: readonly DepositoDeAir[]): number {
+  const elegidos = depositos.length > 0 ? depositos : DEPOSITOS_POR_DEFECTO;
+  const de = (clave: DepositoDeAir | "air") => Math.max(0, Math.floor(numeroDeAir(articulo[clave]?.entrante)));
+  const porDeposito = DEPOSITOS_DE_AIR.reduce((total, { clave }) => total + de(clave), 0);
+  if (porDeposito === 0) return de("air");
+  return elegidos.reduce((total, clave) => total + de(clave), 0);
+}
+
+/**
  * Costo comparable en dólares, stock y demora de un artículo de AIR.
  * `cotizacion` es el dólar que AIR informa al ingresar (campo cotiza); solo hace falta para los precios en pesos.
  */
@@ -164,6 +179,7 @@ export function camposDeAir(articulo: ArticuloDeAir, opciones: { cotizacion: num
       source_currency: moneda,
       source_exchange_rate: cotizacion,
       stock_available: disponible,
+      stock_entrante: entranteDeAirEn(articulo, opciones.depositos),
       active: true,
       lead_time_days: demora,
     },
@@ -180,14 +196,15 @@ export interface FilaDeAir {
   external_id: string | null;
   cost_price: number | null;
   stock_available: number | null;
+  stock_entrante?: number | null;
   active: boolean | null;
   last_synced_at: string | null;
 }
 
 export interface CambiosDeAir {
-  /** Filas con el costo y el stock que informó AIR. */
+  /** Filas con el costo, el stock y los entrantes que informó AIR. */
   encontradas: Array<Record<string, unknown>>;
-  /** Filas que quedan sin stock y conservan el último costo. */
+  /** Filas que quedan sin stock ni entrantes y conservan el último costo. */
   sinStock: Array<Record<string, unknown>>;
   /** Productos a los que hay que pasarles costo o stock nuevos. */
   cambiados: number[];
@@ -195,24 +212,25 @@ export interface CambiosDeAir {
   noEncontrados: number;
   /** Vinculados con un precio en pesos que no se pudo pasar a dólares: no se tocaron. */
   omitidos: number;
-  /** Vinculados con stock por los que se preguntó y AIR no contestó nada confiable: no se tocaron. */
+  /** Vinculados con stock o entrantes por los que se preguntó y AIR no contestó nada confiable: no se tocaron. */
   sinNoticias: number;
   /** De esos, los que llevaban más de HORAS_SIN_NOTICIAS sin confirmarse y por eso quedaron sin stock. */
   vencidos: number;
 }
 
-/** Pasado este tiempo sin que AIR confirme un producto por el que se le pregunta, deja de ofrecerse su stock. */
+/** Pasado este tiempo sin que AIR confirme un producto por el que se le pregunta, dejan de ofrecerse su stock y sus entrantes. */
 export const HORAS_SIN_NOTICIAS = 48;
 
 const cambio = (a: number, b: number) => Math.abs(a - b) >= 0.005;
 
 /**
  * Qué hay que escribir en las filas vinculadas a AIR después de una lectura (ver stockYPrecioDeAir):
- * - AIR devolvió el artículo con un precio que se puede leer: costo y stock nuevos.
- * - AIR contestó por esa lista y el artículo no vino, o vino sin precio: queda sin stock y conserva el costo.
+ * - AIR devolvió el artículo con un precio que se puede leer: costo, stock y entrantes nuevos.
+ * - AIR contestó por esa lista y el artículo no vino, o vino sin precio: queda sin stock ni entrantes y conserva
+ *   el costo.
  * - Vino en pesos y no hay cotización: no se toca.
- * - Se preguntó y AIR no contestó nada confiable: no se toca, salvo que tenga stock y lleve más de 48 horas sin
- *   confirmarse; ahí queda sin stock, para no vender algo que AIR dejó de informar.
+ * - Se preguntó y AIR no contestó nada confiable: no se toca, salvo que tenga stock o entrantes y lleve más de
+ *   48 horas sin confirmarse; ahí queda sin stock ni entrantes, para no vender algo que AIR dejó de informar.
  * - No se llegó a preguntar (faltó tiempo): no se toca; las más viejas van primero en la próxima corrida.
  */
 export function cambiosDeAir(
@@ -230,13 +248,14 @@ export function cambiosDeAir(
     if (!clave) continue;
     const base = { id: fila.id, product_id: fila.product_id, supplier_id: fila.supplier_id, last_synced_at: ahora, updated_at: ahora };
     const stock = fila.stock_available ?? 0;
+    const entrante = fila.stock_entrante ?? 0;
     const dejarSinStock = () => {
       if (stock !== 0) cambiados.add(fila.product_id);
-      cambios.sinStock.push({ ...base, stock_available: 0 });
+      cambios.sinStock.push({ ...base, stock_available: 0, stock_entrante: 0 });
     };
 
     if (!lectura.consultados.has(clave)) {
-      if (!lectura.preguntados.has(clave) || stock <= 0) continue;
+      if (!lectura.preguntados.has(clave) || (stock <= 0 && entrante <= 0)) continue;
       cambios.sinNoticias += 1;
       const ultima = fila.last_synced_at ? Date.parse(fila.last_synced_at) : Number.NaN;
       if (Number.isFinite(ultima) && ultima < limite) {
