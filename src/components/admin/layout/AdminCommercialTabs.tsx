@@ -22,6 +22,7 @@ const EnviosTab = lazy(() => import("@/components/admin/EnviosTab").then((m) => 
 const PagosTab = lazy(() => import("@/components/admin/PagosTab").then((m) => ({ default: m.PagosTab })));
 const TransferenciaTab = lazy(() => import("@/components/admin/TransferenciaTab").then((m) => ({ default: m.TransferenciaTab })));
 const SinTerminarTab = lazy(() => import("@/components/admin/SinTerminarTab").then((m) => ({ default: m.SinTerminarTab })));
+const PreventaTab = lazy(() => import("@/components/admin/PreventaTab").then((m) => ({ default: m.PreventaTab })));
 const OpinionesTab = lazy(() => import("@/components/admin/OpinionesTab").then((m) => ({ default: m.OpinionesTab })));
 const ArrepentimientosTab = lazy(() => import("@/components/admin/ArrepentimientosTab").then((m) => ({ default: m.ArrepentimientosTab })));
 const SeccionesInicioTab = lazy(() => import("@/components/admin/SeccionesInicioTab").then((m) => ({ default: m.SeccionesInicioTab })));
@@ -198,6 +199,10 @@ export function AdminCommercialTabs({
 
       <KeepAliveTab active={activeTab === "sin_terminar"} id="sin_terminar">
         <SinTerminarTab isAdmin={isAdmin} onVerCompra={onVerCompra} />
+      </KeepAliveTab>
+
+      <KeepAliveTab active={activeTab === "preventa"} id="preventa">
+        <PreventaTab isAdmin={isAdmin} onVerCompra={onVerCompra} />
       </KeepAliveTab>
 
       <KeepAliveTab active={activeTab === "opiniones"} id="opiniones">

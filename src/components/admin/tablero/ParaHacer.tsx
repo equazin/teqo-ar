@@ -1,4 +1,4 @@
-import { AlertTriangle, Banknote, FileText, FlaskConical, Package, PackageCheck, RotateCcw, ShoppingCart, Star, Tag, Truck, type LucideIcon } from "lucide-react";
+import { AlertTriangle, Banknote, CalendarClock, FileText, FlaskConical, Package, PackageCheck, RotateCcw, ShoppingCart, Star, Tag, Truck, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { Tab } from "@/components/admin/layout/adminNavConfig";
@@ -28,8 +28,20 @@ function desdeCuando(inicio: string, fecha: string | null, ahora: Date): string 
   return hace ? `${inicio} ${hace}.` : "";
 }
 
-function armarPendientes(enCurso: PedidosEnCurso, resumen: ResumenDelTablero | null, ahora: Date, opinionesParaRevisar = 0): Pendiente[] {
+function armarPendientes(enCurso: PedidosEnCurso, resumen: ResumenDelTablero | null, ahora: Date, opinionesParaRevisar = 0, preventasAtrasadas = 0): Pendiente[] {
   const pendientes: Pendiente[] = [];
+  // Primero lo que ya se le prometió a alguien y no se cumplió. Tampoco viene del resumen del tablero.
+  if (preventasAtrasadas > 0) {
+    pendientes.push({
+      clave: "preventas-atrasadas",
+      icono: CalendarClock,
+      titulo: contar(preventasAtrasadas, "compra en preventa pasó la fecha prometida", "compras en preventa pasaron la fecha prometida"),
+      detalle: "Siguen sin despachar. Conviene avisarle a quien compró.",
+      destino: "preventa",
+      boton: "Ir a Preventa",
+      alerta: true,
+    });
+  }
   const { esperandoTransferencia, pagados, enPreparacion, enCaminoSinAviso, vencidasHacePoco, sinFactura } = enCurso;
 
   if (esperandoTransferencia.cantidad > 0) {
@@ -195,6 +207,7 @@ export function ParaHacer({
   onIr,
   className,
   opinionesParaRevisar = 0,
+  preventasAtrasadas = 0,
 }: {
   enCurso: PedidosEnCurso;
   resumen: ResumenDelTablero | null;
@@ -203,8 +216,10 @@ export function ParaHacer({
   className?: string;
   /** Opiniones de compras que esperan que se publiquen u oculten. */
   opinionesParaRevisar?: number;
+  /** Compras en preventa que pasaron la fecha de despacho prometida y siguen sin despachar. */
+  preventasAtrasadas?: number;
 }) {
-  const pendientes = armarPendientes(enCurso, resumen, ahora, opinionesParaRevisar);
+  const pendientes = armarPendientes(enCurso, resumen, ahora, opinionesParaRevisar, preventasAtrasadas);
   return (
     <Tarjeta titulo="Para hacer" detalle={pendientes.length > 0 ? "Lo que está esperando una acción." : undefined} className={className}>
       {pendientes.length === 0 ? (

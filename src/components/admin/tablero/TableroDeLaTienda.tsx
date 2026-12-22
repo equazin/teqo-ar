@@ -6,6 +6,7 @@ import { useAuth } from "@/context/AuthContext";
 import type { Tab } from "@/components/admin/layout/adminNavConfig";
 import { ultimoCambioDeCostos } from "@/lib/api/costosDelPedido";
 import { contarOpinionesParaRevisar } from "@/lib/api/opiniones";
+import { contarPreventasAtrasadas } from "@/lib/api/preventa";
 import { leerTablero, type ResumenDelTablero } from "@/lib/api/tablero";
 import { compacto, contar, entero, pesos, pesosCompactos, porcentaje, variacion } from "@/lib/panel/formatos";
 import { estaPagado } from "@/lib/panel/pedidosDeLaTienda";
@@ -57,6 +58,7 @@ export function TableroDeLaTienda({
   const [error, setError] = useState<string | null>(null);
   const [contarPruebas, setContarPruebas] = useState(false);
   const [opinionesParaRevisar, setOpinionesParaRevisar] = useState(0);
+  const [preventasAtrasadas, setPreventasAtrasadas] = useState(0);
   const leidoEn = useRef(0);
 
   const periodo = useMemo(() => armarPeriodo(clave, ahora), [clave, ahora]);
@@ -86,13 +88,16 @@ export function TableroDeLaTienda({
     };
   }, [periodo.desde, periodo.hasta, ahora, cobradas]);
 
-  // Las opiniones para revisar no están en panel_tablero: se leen aparte cada vez que se vuelve al tablero o se
-  // actualiza. Si no se pueden leer, cuentan 0 y el pendiente no aparece.
+  // Las opiniones para revisar y las preventas atrasadas no están en panel_tablero: se leen aparte cada vez que se
+  // vuelve al tablero o se actualiza. Si no se pueden leer, cuentan 0 y el pendiente no aparece.
   useEffect(() => {
     if (!activo) return;
     let cancelado = false;
     void contarOpinionesParaRevisar().then((cantidad) => {
       if (!cancelado) setOpinionesParaRevisar(cantidad);
+    });
+    void contarPreventasAtrasadas().then((cantidad) => {
+      if (!cancelado) setPreventasAtrasadas(cantidad);
     });
     return () => {
       cancelado = true;
@@ -227,7 +232,7 @@ export function TableroDeLaTienda({
           Ahora
         </h2>
         <div className="grid gap-4 xl:grid-cols-12">
-          <ParaHacer enCurso={enCurso} resumen={resumen} ahora={ahora} onIr={onNavigateTab} opinionesParaRevisar={opinionesParaRevisar} className="xl:col-span-5" />
+          <ParaHacer enCurso={enCurso} resumen={resumen} ahora={ahora} onIr={onNavigateTab} opinionesParaRevisar={opinionesParaRevisar} preventasAtrasadas={preventasAtrasadas} className="xl:col-span-5" />
           <PedidosEnCurso enCurso={enCurso} venceHoras={resumen?.pendienteVenceHoras ?? null} onIr={onNavigateTab} className="xl:col-span-3" />
           <CatalogoYPrecios resumen={resumen} ahora={ahora} onIr={onNavigateTab} className="xl:col-span-4" />
         </div>

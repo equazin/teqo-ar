@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/AuthContext";
 import { leerCostosDelPedido } from "@/lib/api/costosDelPedido";
 import { supabase } from "@/lib/supabase";
+import { esFecha, fechaLarga, hoyEnArgentina } from "@/lib/tienda/preventa";
 import { IVA_GENERAL, costoDeLaLinea, costoDelEnvio, cuentasDelPedido, esDeMercadoPago, type CostosReales, type DetalleDelEnvio, type LineaDeLaTienda } from "@/lib/panel/cuentasDelPedido";
 import { EditarCostosDelPedido } from "./EditarCostosDelPedido";
 
@@ -28,6 +29,8 @@ export interface PedidoDeLaTiendaFila {
   comprador_documento?: string | null;
   shipping_address?: string | null;
   envio_detalle?: DetalleDelEnvio | null;
+  /** Compra en preventa: desde qué día se despacha, la fecha que aceptó quien compró. */
+  preventa_fecha?: string | null;
   products: LineaDeLaTienda[];
 }
 
@@ -138,9 +141,17 @@ export function PedidoDeLaTienda({ pedido }: { pedido: PedidoDeLaTiendaFila }) {
   const medio = MEDIOS[pedido.payment_method ?? ""] ?? pedido.payment_method ?? "Sin dato";
   const estadoDelPago = pago ? (ESTADOS_DE_PAGO[pago.estado] ?? pago.estado) : null;
   const esMercadoPago = esDeMercadoPago(pedido.payment_method);
+  const preventa = esFecha(pedido.preventa_fecha) ? pedido.preventa_fecha : null;
+  const preventaAtrasada = preventa !== null && preventa < hoyEnArgentina() && ["pagado", "preparando"].includes(pedido.status);
 
   return (
     <div className="mb-5 space-y-4 text-sm">
+      {preventa && (
+        <p className="rounded-xl border border-border bg-secondary/40 p-3 text-xs text-muted-foreground">
+          <span className="font-semibold text-foreground">Compra en preventa.</span> Se despacha completa desde el {fechaLarga(preventa)}: es la fecha que aceptó quien compró.
+          {preventaAtrasada && <span className="font-semibold text-danger"> Esa fecha ya pasó y la compra sigue sin despachar.</span>}
+        </p>
+      )}
       <div className="grid gap-3 rounded-xl border border-border bg-secondary/40 p-3 text-xs sm:grid-cols-2">
         <div className="space-y-0.5">
           <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Comprador</p>
