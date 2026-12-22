@@ -20,6 +20,8 @@
 --     aviso: cuando entra en preventa y cuando hay stock. Los manda /api/tienda?modulo=llegadas, que una tarea de
 --     pg_cron llama cada 15 minutos solo si hay algo para mandar.
 --   · panel_preventa y panel_preventa_guardar: la pantalla Preventa del panel.
+--   · Se comprueba sola (sección 9 y cada retoque): si lo que queda en la base no es lo que se probó, falla entera y
+--     no cambia nada.
 -- Se aplica ANTES de publicar el código que la usa. La tienda publicada sigue igual con esta migración aplicada: las
 -- columnas nuevas de la vista van al final y la preventa nace apagada en todos los productos. Idempotente.
 -- =============================================================================
@@ -217,23 +219,30 @@ DECLARE
   v_def      text := pg_get_functiondef('public.tienda_crear_pedido(jsonb, jsonb, jsonb, text, numeric, numeric, integer, integer, numeric, uuid, numeric, text)'::regprocedure);
   v_freno    constant text := 'IF v_cantidad <= 0 OR v_cantidad > v_stock - v_reservado THEN';
   v_devuelve constant text := 'RETURN jsonb_build_object(''id'', v_id, ''numero'', v_numero, ''token'', v_token);';
-BEGIN
-  IF position('tienda_marcar_preventa' in v_def) > 0 THEN
-    RETURN; -- ya aplicada
-  END IF;
-  IF (length(v_def) - length(replace(v_def, v_freno, ''))) / length(v_freno) <> 1
-     OR (length(v_def) - length(replace(v_def, v_devuelve, ''))) / length(v_devuelve) <> 1 THEN
-    RAISE EXCEPTION 'tienda_crear_pedido cambió: revisar la migración 170 a mano.';
-  END IF;
-  v_def := replace(v_def, v_freno,
+  v_freno_nuevo constant text :=
     'IF v_cantidad > 0 AND v_stock - v_reservado <= 0 AND public.tienda_preventa_del_producto(v_producto_id) > 0' || E'\n' ||
     '       AND v_cantidad > public.tienda_preventa_del_producto(v_producto_id) THEN' || E'\n' ||
     '      RAISE EXCEPTION ''No quedan tantas unidades en preventa de "%": quedan %.'', v_nombre, public.tienda_preventa_del_producto(v_producto_id);' || E'\n' ||
     '    END IF;' || E'\n' ||
-    '    IF v_cantidad <= 0 OR (v_cantidad > v_stock - v_reservado AND v_cantidad > public.tienda_preventa_del_producto(v_producto_id)) THEN');
-  v_def := replace(v_def, v_devuelve,
-    'RETURN jsonb_build_object(''id'', v_id, ''numero'', v_numero, ''token'', v_token, ''preventa_fecha'', public.tienda_marcar_preventa(v_id));');
-  EXECUTE v_def;
+    '    IF v_cantidad <= 0 OR (v_cantidad > v_stock - v_reservado AND v_cantidad > public.tienda_preventa_del_producto(v_producto_id)) THEN';
+  v_devuelve_nuevo constant text :=
+    'RETURN jsonb_build_object(''id'', v_id, ''numero'', v_numero, ''token'', v_token, ''preventa_fecha'', public.tienda_marcar_preventa(v_id));';
+  v_huella   constant text := md5(v_freno || v_devuelve || v_freno_nuevo || v_devuelve_nuevo);
+BEGIN
+  IF v_huella <> 'fa10a9c193b5df890b0eb8fb3a343e26' THEN
+    RAISE EXCEPTION 'Migración 170: el retoque de tienda_crear_pedido no llegó como se probó (huella %). No se cambia nada.', v_huella;
+  END IF;
+  IF position('tienda_marcar_preventa' in v_def) = 0 THEN -- si ya está, se aplicó antes
+    IF (length(v_def) - length(replace(v_def, v_freno, ''))) / length(v_freno) <> 1
+       OR (length(v_def) - length(replace(v_def, v_devuelve, ''))) / length(v_devuelve) <> 1 THEN
+      RAISE EXCEPTION 'tienda_crear_pedido cambió: revisar la migración 170 a mano.';
+    END IF;
+    EXECUTE replace(replace(v_def, v_freno, v_freno_nuevo), v_devuelve, v_devuelve_nuevo);
+    v_def := pg_get_functiondef('public.tienda_crear_pedido(jsonb, jsonb, jsonb, text, numeric, numeric, integer, integer, numeric, uuid, numeric, text)'::regprocedure);
+  END IF;
+  IF position(v_freno_nuevo in v_def) = 0 OR position(v_devuelve_nuevo in v_def) = 0 THEN
+    RAISE EXCEPTION 'Migración 170: el retoque de tienda_crear_pedido no quedó escrito. No se cambia nada.';
+  END IF;
 END;
 $$;
 
@@ -245,18 +254,26 @@ DECLARE
   v_def    text := pg_get_functiondef('public.tienda_reservar_de_nuevo(bigint)'::regprocedure);
   v_freno  constant text := 'IF v_disponible IS NULL OR v_disponible < v_linea.cantidad THEN';
   v_lineas constant text := 'FROM order_items WHERE order_id = p_order_id GROUP BY product_id';
+  v_freno_nuevo  constant text :=
+    'IF v_disponible IS NULL OR (v_disponible < v_linea.cantidad AND v_linea.cantidad > public.tienda_preventa_del_producto(v_linea.product_id)) THEN';
+  v_lineas_nuevo constant text := 'FROM order_items WHERE order_id = p_order_id AND product_id IS NOT NULL GROUP BY product_id';
+  v_huella constant text := md5(v_freno || v_lineas || v_freno_nuevo || v_lineas_nuevo);
 BEGIN
-  IF position('tienda_preventa_del_producto' in v_def) > 0 THEN
-    RETURN; -- ya aplicada
+  IF v_huella <> '9789881412eeee80d2e522b4082d25ad' THEN
+    RAISE EXCEPTION 'Migración 170: el retoque de tienda_reservar_de_nuevo no llegó como se probó (huella %). No se cambia nada.', v_huella;
   END IF;
-  IF (length(v_def) - length(replace(v_def, v_freno, ''))) / length(v_freno) <> 1
-     OR (length(v_def) - length(replace(v_def, v_lineas, ''))) / length(v_lineas) <> 2 THEN
-    RAISE EXCEPTION 'tienda_reservar_de_nuevo cambió: revisar la migración 170 a mano.';
+  IF position('tienda_preventa_del_producto' in v_def) = 0 THEN -- si ya está, se aplicó antes
+    IF (length(v_def) - length(replace(v_def, v_freno, ''))) / length(v_freno) <> 1
+       OR (length(v_def) - length(replace(v_def, v_lineas, ''))) / length(v_lineas) <> 2 THEN
+      RAISE EXCEPTION 'tienda_reservar_de_nuevo cambió: revisar la migración 170 a mano.';
+    END IF;
+    EXECUTE replace(replace(v_def, v_freno, v_freno_nuevo), v_lineas, v_lineas_nuevo);
+    v_def := pg_get_functiondef('public.tienda_reservar_de_nuevo(bigint)'::regprocedure);
   END IF;
-  v_def := replace(v_def, v_freno,
-    'IF v_disponible IS NULL OR (v_disponible < v_linea.cantidad AND v_linea.cantidad > public.tienda_preventa_del_producto(v_linea.product_id)) THEN');
-  v_def := replace(v_def, v_lineas, 'FROM order_items WHERE order_id = p_order_id AND product_id IS NOT NULL GROUP BY product_id');
-  EXECUTE v_def;
+  IF position(v_freno_nuevo in v_def) = 0
+     OR (length(v_def) - length(replace(v_def, v_lineas_nuevo, ''))) / length(v_lineas_nuevo) <> 2 THEN
+    RAISE EXCEPTION 'Migración 170: el retoque de tienda_reservar_de_nuevo no quedó escrito. No se cambia nada.';
+  END IF;
 END;
 $$;
 
@@ -266,17 +283,24 @@ DECLARE
   v_def    text := pg_get_functiondef('public.tienda_pedido(bigint, text)'::regprocedure);
   v_pedido constant text := '''envio_demora_dias_max'', o.envio_demora_dias_max,';
   v_linea  constant text := '''cantidad'', i.quantity,';
+  v_pedido_nuevo constant text := v_pedido || E'\n' || '    ''preventa_fecha'', o.preventa_fecha,';
+  v_linea_nuevo  constant text := v_linea || E'\n' || '        ''preventa_fecha'', i.preventa_fecha,';
+  v_huella constant text := md5(v_pedido_nuevo || v_linea_nuevo);
 BEGIN
-  IF position('preventa_fecha' in v_def) > 0 THEN
-    RETURN; -- ya aplicada
+  IF v_huella <> 'eec4613307e3be2e16e48ebef85fb2e4' THEN
+    RAISE EXCEPTION 'Migración 170: el retoque de tienda_pedido no llegó como se probó (huella %). No se cambia nada.', v_huella;
   END IF;
-  IF (length(v_def) - length(replace(v_def, v_pedido, ''))) / length(v_pedido) <> 1
-     OR (length(v_def) - length(replace(v_def, v_linea, ''))) / length(v_linea) <> 1 THEN
-    RAISE EXCEPTION 'tienda_pedido cambió: revisar la migración 170 a mano.';
+  IF position('preventa_fecha' in v_def) = 0 THEN -- si ya está, se aplicó antes
+    IF (length(v_def) - length(replace(v_def, v_pedido, ''))) / length(v_pedido) <> 1
+       OR (length(v_def) - length(replace(v_def, v_linea, ''))) / length(v_linea) <> 1 THEN
+      RAISE EXCEPTION 'tienda_pedido cambió: revisar la migración 170 a mano.';
+    END IF;
+    EXECUTE replace(replace(v_def, v_pedido, v_pedido_nuevo), v_linea, v_linea_nuevo);
+    v_def := pg_get_functiondef('public.tienda_pedido(bigint, text)'::regprocedure);
   END IF;
-  v_def := replace(v_def, v_pedido, v_pedido || E'\n' || '    ''preventa_fecha'', o.preventa_fecha,');
-  v_def := replace(v_def, v_linea, v_linea || E'\n' || '        ''preventa_fecha'', i.preventa_fecha,');
-  EXECUTE v_def;
+  IF position(v_pedido_nuevo in v_def) = 0 OR position(v_linea_nuevo in v_def) = 0 THEN
+    RAISE EXCEPTION 'Migración 170: el retoque de tienda_pedido no quedó escrito. No se cambia nada.';
+  END IF;
 END;
 $$;
 
@@ -328,10 +352,19 @@ GRANT EXECUTE ON FUNCTION public.tienda_crear_pedido_aceptando(date, jsonb, json
 DO $$
 DECLARE
   -- Sin el modo "lindo": esta forma, con todos los paréntesis, es la que la base garantiza que se vuelve a leer igual.
-  v_def     text := pg_get_viewdef('public.tienda_productos'::regclass);
-  v_ancla   constant text := E'\n   FROM (((products p\n     CROSS JOIN minimo mi)';
-  v_cuenta  constant text := 'tienda_preventa_disponible(p.preventa_activa, p.preventa_fecha, p.preventa_cupo, p.stock_entrante, p.stock, p.stock_reserved)';
+  v_def      text := pg_get_viewdef('public.tienda_productos'::regclass);
+  v_ancla    constant text := E'\n   FROM (((products p\n     CROSS JOIN minimo mi)';
+  v_cuenta   constant text := 'tienda_preventa_disponible(p.preventa_activa, p.preventa_fecha, p.preventa_cupo, p.stock_entrante, p.stock, p.stock_reserved)';
+  v_columnas constant text :=
+    E',\n    ' || v_cuenta || ' > 0 AS preventa,' ||
+    E'\n    CASE WHEN ' || v_cuenta || ' > 0 THEN p.preventa_fecha END AS preventa_fecha,' ||
+    E'\n    GREATEST(p.stock - COALESCE(p.stock_reserved, 0), 0) = 0 AND ' || v_cuenta || ' = 0' ||
+    ' AND p.stock_entrante > GREATEST(COALESCE(p.stock_reserved, 0) - p.stock, 0) AS en_camino';
+  v_huella   constant text := md5(v_ancla || v_columnas);
 BEGIN
+  IF v_huella <> 'e86e46ce0599eb13cafaebb906e99ecd' THEN
+    RAISE EXCEPTION 'Migración 170: el retoque de la vista no llegó como se probó (huella %). No se cambia nada.', v_huella;
+  END IF;
   IF EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'tienda_productos' AND column_name = 'preventa'
@@ -342,13 +375,7 @@ BEGIN
     RAISE EXCEPTION 'tienda_productos cambió: revisar la migración 170 a mano.';
   END IF;
   v_def := rtrim(rtrim(v_def), ';');
-  v_def := replace(v_def, v_ancla,
-    E',\n    ' || v_cuenta || ' > 0 AS preventa,' ||
-    E'\n    CASE WHEN ' || v_cuenta || ' > 0 THEN p.preventa_fecha END AS preventa_fecha,' ||
-    E'\n    GREATEST(p.stock - COALESCE(p.stock_reserved, 0), 0) = 0 AND ' || v_cuenta || ' = 0' ||
-    ' AND p.stock_entrante > GREATEST(COALESCE(p.stock_reserved, 0) - p.stock, 0) AS en_camino' ||
-    v_ancla);
-  EXECUTE 'CREATE OR REPLACE VIEW public.tienda_productos AS ' || v_def;
+  EXECUTE 'CREATE OR REPLACE VIEW public.tienda_productos AS ' || replace(v_def, v_ancla, v_columnas || v_ancla);
 END;
 $$;
 
@@ -590,3 +617,175 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.panel_preventa_guardar(integer, boolean, date, integer) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.panel_preventa_guardar(integer, boolean, date, integer) TO authenticated;
+
+-- ── 9. Comprobación ──────────────────────────────────────────────────────────
+-- Esta migración se pega a mano en la base real. El bloque compara lo que quedó con lo que se probó (el texto de cada
+-- función y cómo corre, los permisos, las columnas, los índices y la tarea) y usa lo que se puede usar sin dejar nada
+-- escrito. Si algo no coincide falla, y con él toda la migración: no queda nada aplicado a medias.
+DO $$
+DECLARE
+  v_real   text;
+  v_huella text;
+  v_compra record;
+  v_dato   jsonb;
+  v_manana constant date := public.tienda_hoy() + 1;
+BEGIN
+  -- Las funciones: el texto, el lenguaje, lo que reciben y devuelven, con qué permisos corren y su search_path.
+  SELECT string_agg(
+           f.firma || ' ' || md5(p.prosrc) || ' ' || l.lanname::text || ' ' || pg_get_function_result(p.oid) || ' [' || pg_get_function_arguments(p.oid) || '] '
+             || p.prosecdef::text || ' ' || p.provolatile::text || ' ' || coalesce(array_to_string(p.proconfig, ','), '-'),
+           E'\n' ORDER BY f.firma COLLATE "C")
+    INTO v_real
+  FROM (VALUES
+    ('public.tienda_hoy()'),
+    ('public.tienda_preventa_disponible(boolean,date,integer,integer,integer,integer)'),
+    ('public.tienda_preventa_del_producto(integer)'),
+    ('public.tienda_preventa_de(integer[])'),
+    ('public.tienda_pasar_entrantes(integer[])'),
+    ('public.tienda_marcar_preventa(bigint,jsonb)'),
+    ('public.tienda_crear_pedido_aceptando(date,jsonb,jsonb,jsonb,text,numeric,numeric,integer,integer,numeric,uuid,numeric,text)'),
+    ('public.aviso_de_llegada_pedir(integer,text)'),
+    ('public.avisos_de_llegada_pendientes(integer)'),
+    ('public.avisos_de_llegada_correr()'),
+    ('public.panel_preventa()'),
+    ('public.panel_preventa_guardar(integer,boolean,date,integer)')
+  ) AS f(firma)
+  LEFT JOIN pg_proc p ON p.oid = to_regprocedure(f.firma)
+  LEFT JOIN pg_language l ON l.oid = p.prolang;
+  v_huella := md5(coalesce(v_real, ''));
+  IF v_huella <> '972dbd79285f2bcee99183bce419a06e' THEN
+    RAISE EXCEPTION 'Migración 170: las funciones no quedaron como se probaron (huella %). No se cambia nada. %', v_huella, v_real;
+  END IF;
+
+  -- Quién puede llamarlas. Donde dice NULL no se mira: depende de los permisos por defecto de cada base.
+  SELECT string_agg(f.firma, ', ') INTO v_real
+  FROM (VALUES
+    ('public.tienda_hoy()', true, true, true),
+    ('public.tienda_preventa_disponible(boolean,date,integer,integer,integer,integer)', true, true, true),
+    ('public.tienda_preventa_del_producto(integer)', false, false, true),
+    ('public.tienda_preventa_de(integer[])', false, false, true),
+    ('public.tienda_pasar_entrantes(integer[])', false, false, true),
+    ('public.tienda_marcar_preventa(bigint,jsonb)', false, false, true),
+    ('public.tienda_crear_pedido_aceptando(date,jsonb,jsonb,jsonb,text,numeric,numeric,integer,integer,numeric,uuid,numeric,text)', false, false, true),
+    ('public.aviso_de_llegada_pedir(integer,text)', false, false, true),
+    ('public.avisos_de_llegada_pendientes(integer)', false, false, true),
+    ('public.avisos_de_llegada_correr()', false, false, NULL),
+    ('public.panel_preventa()', false, true, NULL),
+    ('public.panel_preventa_guardar(integer,boolean,date,integer)', false, true, NULL)
+  ) AS f(firma, anonimo, con_sesion, servidor)
+  WHERE has_function_privilege('anon', f.firma, 'EXECUTE') IS DISTINCT FROM f.anonimo
+     OR has_function_privilege('authenticated', f.firma, 'EXECUTE') IS DISTINCT FROM f.con_sesion
+     OR (f.servidor IS NOT NULL AND has_function_privilege('service_role', f.firma, 'EXECUTE') IS DISTINCT FROM f.servidor);
+  IF v_real IS NOT NULL THEN
+    RAISE EXCEPTION 'Migración 170: permisos distintos de los probados en %. No se cambia nada.', v_real;
+  END IF;
+
+  -- Las columnas nuevas, con su tipo y su valor por defecto; las tres de la vista tienen que ser las últimas.
+  SELECT string_agg(
+           c.table_name::text || '.' || c.column_name::text || ' ' || c.data_type::text || ' ' || c.is_nullable::text || ' '
+             || coalesce(translate(c.column_default::text, '() ', ''), '-'),
+           E'\n' ORDER BY (c.table_name::text || '.' || c.column_name::text) COLLATE "C")
+    INTO v_real
+  FROM information_schema.columns c
+  WHERE c.table_schema = 'public'
+    AND ((c.table_name = 'product_suppliers' AND c.column_name = 'stock_entrante')
+      OR (c.table_name = 'products' AND c.column_name IN ('stock_entrante', 'preventa_activa', 'preventa_fecha', 'preventa_cupo', 'preventa_motivo', 'preventa_cambio_en'))
+      OR (c.table_name IN ('orders', 'order_items') AND c.column_name = 'preventa_fecha')
+      OR c.table_name = 'tienda_avisos_de_llegada'
+      OR (c.table_name = 'tienda_productos' AND c.column_name IN ('preventa', 'preventa_fecha', 'en_camino')));
+  v_huella := md5(coalesce(v_real, ''));
+  IF v_huella <> 'ae49044e76b339b29973ef55d8046c59' THEN
+    RAISE EXCEPTION 'Migración 170: las columnas no quedaron como se probaron (huella %). No se cambia nada. %', v_huella, v_real;
+  END IF;
+  IF (SELECT array_agg(u.column_name::text ORDER BY u.ordinal_position)
+      FROM (SELECT c.column_name, c.ordinal_position
+            FROM information_schema.columns c
+            WHERE c.table_schema = 'public' AND c.table_name = 'tienda_productos'
+            ORDER BY c.ordinal_position DESC LIMIT 3) u) IS DISTINCT FROM ARRAY['preventa', 'preventa_fecha', 'en_camino'] THEN
+    RAISE EXCEPTION 'Migración 170: las columnas de preventa no quedaron al final de la vista. No se cambia nada.';
+  END IF;
+
+  -- Las restricciones y los índices. Sin paréntesis ni espacios, que es lo único que cambia entre versiones.
+  SELECT string_agg(x.cual, E'\n' ORDER BY x.cual COLLATE "C") INTO v_real
+  FROM (
+    SELECT r.conname::text || ' ' || translate(pg_get_constraintdef(r.oid), '() ', '') AS cual
+    FROM pg_constraint r
+    WHERE (r.conrelid = 'public.products'::regclass AND r.conname IN ('products_preventa_con_fecha', 'products_preventa_cupo_positivo'))
+       OR (r.conrelid = 'public.tienda_avisos_de_llegada'::regclass AND r.contype = 'p')
+    UNION ALL
+    SELECT translate(pg_get_indexdef(i.indexrelid), '() ', '')
+    FROM pg_index i
+    WHERE i.indrelid = 'public.tienda_avisos_de_llegada'::regclass
+  ) x;
+  v_huella := md5(coalesce(v_real, ''));
+  IF v_huella <> 'a85d62da268d43435c047dcbd374b817' THEN
+    RAISE EXCEPTION 'Migración 170: las restricciones o los índices no quedaron como se probaron (huella %). No se cambia nada. %', v_huella, v_real;
+  END IF;
+
+  -- La tabla de avisos: atada al producto, con seguridad por fila y cerrada a todos menos al servidor.
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint r
+                 WHERE r.conrelid = 'public.tienda_avisos_de_llegada'::regclass AND r.contype = 'f'
+                   AND r.confrelid = 'public.products'::regclass AND r.confdeltype = 'c')
+     OR NOT (SELECT k.relrowsecurity FROM pg_class k WHERE k.oid = 'public.tienda_avisos_de_llegada'::regclass)
+     OR has_table_privilege('anon', 'public.tienda_avisos_de_llegada', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+     OR has_table_privilege('authenticated', 'public.tienda_avisos_de_llegada', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+     OR NOT has_table_privilege('service_role', 'public.tienda_avisos_de_llegada', 'SELECT')
+     OR NOT has_table_privilege('service_role', 'public.tienda_avisos_de_llegada', 'INSERT')
+     OR NOT has_table_privilege('service_role', 'public.tienda_avisos_de_llegada', 'UPDATE')
+     OR NOT has_table_privilege('service_role', 'public.tienda_avisos_de_llegada', 'DELETE') THEN
+    RAISE EXCEPTION 'Migración 170: la tabla de avisos de llegada no quedó atada al producto y cerrada al público. No se cambia nada.';
+  END IF;
+
+  -- La tarea programada.
+  IF (SELECT count(*) FROM cron.job j
+      WHERE j.jobname = 'tienda-avisos-de-llegada' AND j.schedule = '7-59/15 * * * *'
+        AND j.command = 'SELECT public.avisos_de_llegada_correr()' AND j.active) <> 1 THEN
+    RAISE EXCEPTION 'Migración 170: la tarea de los avisos de llegada no quedó programada. No se cambia nada.';
+  END IF;
+
+  -- Lo que se puede usar sin dejar nada escrito. La cuenta de la preventa, con casos conocidos:
+  IF public.tienda_preventa_disponible(true, v_manana, NULL, 5, 0, 2) IS DISTINCT FROM 3
+     OR public.tienda_preventa_disponible(true, v_manana, 2, 5, 0, 1) IS DISTINCT FROM 1
+     OR public.tienda_preventa_disponible(true, v_manana, NULL, 5, 3, 1) IS DISTINCT FROM 0
+     OR public.tienda_preventa_disponible(false, v_manana, NULL, 5, 0, 0) IS DISTINCT FROM 0
+     OR public.tienda_preventa_disponible(true, v_manana - 2, NULL, 5, 0, 0) IS DISTINCT FROM 0
+     OR public.tienda_preventa_disponible(true, NULL, NULL, 5, 0, 0) IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'Migración 170: la cuenta de la preventa no da lo esperado. No se cambia nada.';
+  END IF;
+  -- La vista responde y sus columnas nuevas no se contradicen.
+  IF EXISTS (
+    SELECT 1
+    FROM (SELECT t.hay_stock, t.preventa, t.preventa_fecha, t.en_camino FROM public.tienda_productos t LIMIT 50) m
+    WHERE m.preventa IS NULL OR m.en_camino IS NULL
+       OR (m.preventa AND (m.hay_stock OR m.en_camino OR m.preventa_fecha IS NULL))
+       OR (NOT m.preventa AND m.preventa_fecha IS NOT NULL)
+       OR (m.en_camino AND m.hay_stock)
+  ) THEN
+    RAISE EXCEPTION 'Migración 170: la vista da columnas de preventa que se contradicen. No se cambia nada.';
+  END IF;
+  -- Las funciones que leen, la que pasa los entrantes (sin entrantes cargados no cambia nada) y el buscador.
+  PERFORM * FROM public.tienda_preventa_de(ARRAY(SELECT p.id FROM public.products p ORDER BY p.id LIMIT 50));
+  PERFORM public.tienda_preventa_del_producto((SELECT min(p.id) FROM public.products p));
+  PERFORM * FROM public.avisos_de_llegada_pendientes(1);
+  PERFORM public.tienda_pasar_entrantes();
+  IF public.aviso_de_llegada_pedir(-1, 'nadie@ejemplo.com') IS DISTINCT FROM 'no_existe'
+     OR public.tienda_marcar_preventa(-1) IS NOT NULL THEN
+    RAISE EXCEPTION 'Migración 170: el pedido de aviso o la marca de preventa no responden como se probó. No se cambia nada.';
+  END IF;
+  IF to_regprocedure('public.tienda_buscar(text,integer)') IS NOT NULL THEN
+    PERFORM * FROM public.tienda_buscar('notebook', 1);
+  END IF;
+  -- La compra que ve el comprador trae la fecha, en el pedido y en cada línea.
+  SELECT o.id, o.token_acceso INTO v_compra
+  FROM public.orders o
+  WHERE o.origen = 'tienda' AND o.token_acceso IS NOT NULL
+  ORDER BY o.id DESC LIMIT 1;
+  IF FOUND THEN
+    v_dato := public.tienda_pedido(v_compra.id, v_compra.token_acceso);
+    IF v_dato IS NULL OR NOT (v_dato ? 'preventa_fecha')
+       OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_dato -> 'items') l WHERE NOT (l.value ? 'preventa_fecha')) THEN
+      RAISE EXCEPTION 'Migración 170: la compra pública no trae la fecha de la preventa. No se cambia nada.';
+    END IF;
+  END IF;
+END;
+$$;
