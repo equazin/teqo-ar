@@ -26,6 +26,11 @@
 -- columnas nuevas de la vista van al final y la preventa nace apagada en todos los productos. Idempotente.
 -- =============================================================================
 
+-- Si otra operación tiene tomadas las tablas, la migración no se queda esperando con la tienda frenada detrás: a los
+-- 8 segundos falla y no cambia nada. Y las funciones SQL se revisan al crearlas.
+SET LOCAL lock_timeout = '8s';
+SET LOCAL check_function_bodies = on;
+
 -- ── 1. Unidades entrantes y preventa por producto ────────────────────────────
 ALTER TABLE public.product_suppliers ADD COLUMN IF NOT EXISTS stock_entrante integer NOT NULL DEFAULT 0;
 COMMENT ON COLUMN public.product_suppliers.stock_entrante IS 'Unidades que el mayorista informa en camino a los depósitos que cuentan para vender (hoy, solo AIR).';
@@ -361,6 +366,7 @@ DECLARE
     E'\n    GREATEST(p.stock - COALESCE(p.stock_reserved, 0), 0) = 0 AND ' || v_cuenta || ' = 0' ||
     ' AND p.stock_entrante > GREATEST(COALESCE(p.stock_reserved, 0) - p.stock, 0) AS en_camino';
   v_huella   constant text := md5(v_ancla || v_columnas);
+  v_opciones text;
 BEGIN
   IF v_huella <> 'e86e46ce0599eb13cafaebb906e99ecd' THEN
     RAISE EXCEPTION 'Migración 170: el retoque de la vista no llegó como se probó (huella %). No se cambia nada.', v_huella;
@@ -375,7 +381,10 @@ BEGIN
     RAISE EXCEPTION 'tienda_productos cambió: revisar la migración 170 a mano.';
   END IF;
   v_def := rtrim(rtrim(v_def), ';');
-  EXECUTE 'CREATE OR REPLACE VIEW public.tienda_productos AS ' || replace(v_def, v_ancla, v_columnas || v_ancla);
+  -- Reemplazar una vista le borra las opciones (security_invoker y demás): se vuelven a poner las que tenga.
+  SELECT coalesce(' WITH (' || nullif(array_to_string(c.reloptions, ', '), '') || ')', '') INTO v_opciones
+  FROM pg_class c WHERE c.oid = 'public.tienda_productos'::regclass;
+  EXECUTE 'CREATE OR REPLACE VIEW public.tienda_productos' || v_opciones || ' AS ' || replace(v_def, v_ancla, v_columnas || v_ancla);
 END;
 $$;
 
@@ -627,6 +636,7 @@ DECLARE
   v_real   text;
   v_huella text;
   v_compra record;
+  v_otra   record;
   v_dato   jsonb;
   v_manana constant date := public.tienda_hoy() + 1;
 BEGIN
@@ -775,6 +785,20 @@ BEGIN
   IF to_regprocedure('public.tienda_buscar(text,integer)') IS NOT NULL THEN
     PERFORM * FROM public.tienda_buscar('notebook', 1);
   END IF;
+  -- Las columnas nuevas cambian la fila de la vista. Si alguna otra función devuelve esa fila, se vuelve a crear tal
+  -- cual está para que la base la revise contra la fila nueva; las que no son SQL no se pueden revisar así.
+  FOR v_otra IN
+    SELECT p.oid, p.oid::regprocedure::text AS firma, l.lanname::text AS lenguaje
+    FROM pg_proc p
+    JOIN pg_language l ON l.oid = p.prolang
+    WHERE p.prorettype = 'public.tienda_productos'::regtype
+      AND p.oid IS DISTINCT FROM to_regprocedure('public.tienda_buscar(text,integer)')
+  LOOP
+    IF v_otra.lenguaje <> 'sql' THEN
+      RAISE EXCEPTION 'Migración 170: % devuelve la fila de la vista y no se puede revisar sola. No se cambia nada.', v_otra.firma;
+    END IF;
+    EXECUTE pg_get_functiondef(v_otra.oid);
+  END LOOP;
   -- La compra que ve el comprador trae la fecha, en el pedido y en cada línea.
   SELECT o.id, o.token_acceso INTO v_compra
   FROM public.orders o
@@ -789,3 +813,5 @@ BEGIN
   END IF;
 END;
 $$;
+
+NOTIFY pgrst, 'reload schema';
