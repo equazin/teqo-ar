@@ -203,7 +203,7 @@ export function IngresoALaCuenta({ cupon, volver }: { cupon: string | null; volv
               <span className="flex items-baseline justify-between gap-3">
                 <span className="font-medium">Contraseña</span>
                 {modo === "entrar" && (
-                  <button type="button" onClick={() => cambiarModo("olvide")} className="text-xs underline">
+                  <button type="button" onClick={() => cambiarModo("olvide")} className="-my-3.5 py-3.5 text-xs underline">
                     Olvidé mi contraseña
                   </button>
                 )}

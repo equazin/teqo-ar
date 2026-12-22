@@ -157,7 +157,7 @@ export function AvisoDeEnviosDeFiestas({ className }: { className?: string }) {
       <p className="min-w-0 flex-1 basis-[200px]">
         <b className="font-bold">{TEXTOS_DE_FIESTAS[etapa].aviso}</b> {texto}
       </p>
-      <Link to="/ayuda" className="ml-[44px] whitespace-nowrap text-sm font-bold hover:underline sm:ml-0">
+      <Link to="/ayuda" className="-my-3 ml-[44px] whitespace-nowrap py-3 text-sm font-bold hover:underline sm:ml-0">
         Cómo son los envíos →
       </Link>
     </div>

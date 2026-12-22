@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { CreditCard, Cpu, Minus, Plus, RotateCcw, ShieldCheck, Truck } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { EsperaDePagina, hayVistaPrevia } from "@/components/RouteLoading";
 import { Tienda } from "@/components/tienda/Tienda";
 import { MigasDePan, type Miga } from "@/components/tienda/MigasDePan";
 import { NoEncontrado } from "@/components/tienda/NoEncontrado";
@@ -20,7 +21,7 @@ import { encontrarCategoria, imagenPrincipal, imagenesDe, listarCategorias, obte
 import { tipoParaCadena } from "@/lib/tienda/asesoramiento";
 import { marcarBarraDeCompra } from "@/lib/tienda/barrasFijas";
 import { formatearPesos } from "@/lib/tienda/dinero";
-import { useEsCelular } from "@/lib/tienda/pantalla";
+import { useEsCelular, useLugarEnPantalla } from "@/lib/tienda/pantalla";
 import { MEDIO_CON_CUOTAS, medioEnFrase, preciosDe } from "@/lib/tienda/precios";
 import { useComparador } from "@/lib/tienda/comparador";
 import { cotizarEnvio, resumenDelEnvio, type CotizacionDeEnvio } from "@/lib/tienda/envios";
@@ -32,19 +33,6 @@ import { leerOpinionesDelProducto, type OpinionesDelProducto as DatosDeOpiniones
 import { ETIQUETA_DE_PRUEBA, datosDelProducto, usarDatosEstructurados, usarNoIndexar, usarSeo } from "@/lib/tienda/seo";
 import { cn } from "@/lib/utils";
 
-/** Si el elemento ya quedó arriba, fuera de la pantalla: el visitante bajó más allá de él. */
-function useYaPasado(ref: RefObject<HTMLElement>): boolean {
-  const [pasado, setPasado] = useState(false);
-  useEffect(() => {
-    const elemento = ref.current;
-    if (!elemento || typeof IntersectionObserver === "undefined") return;
-    const observador = new IntersectionObserver(([entrada]) => setPasado(!entrada.isIntersecting && entrada.boundingClientRect.bottom <= 0));
-    observador.observe(elemento);
-    return () => observador.disconnect();
-  }, [ref]);
-  return pasado;
-}
-
 interface PropsDeBarra {
   producto: ProductoPublico;
   cantidad: number;
@@ -54,10 +42,12 @@ interface PropsDeBarra {
 }
 
 /**
- * La barra de compra fija (maqueta 2, elegida por Nico el 14/12/2026): aparece cuando la caja de compra queda arriba,
- * fuera de la pantalla, y se va al volver a ella. En la compu va arriba, en el lugar del encabezado compacto, con la
- * foto, el nombre, el precio y los dos botones; en el celular va abajo, con el precio, las cuotas y "Agregar". En el
- * celular no aparece con la bandeja del comparador abierta, que ocupa ese lugar. Usa la cantidad elegida en la caja.
+ * La barra de compra fija (maqueta 2, elegida por Nico el 14/12/2026). En la compu aparece cuando la caja de compra
+ * queda arriba, fuera de la pantalla, y se va al volver a ella: va arriba, en el lugar del encabezado compacto, con la
+ * foto, el nombre, el precio y los dos botones. En el celular va abajo, con el precio, las cuotas y "Agregar", y está
+ * siempre que la caja de compra no se ve, también al entrar: quien llega a la ficha tiene el precio y el botón a la
+ * vista sin bajar. Si está abierto el aviso de cookies, se apoya encima de él. En el celular no aparece con la
+ * bandeja del comparador abierta, que ocupa ese lugar. Usa la cantidad elegida en la caja.
  */
 function BarraDeCompra({ producto, cantidad, visible, alAgregar, alComprar }: PropsDeBarra) {
   const celular = useEsCelular();
@@ -84,7 +74,7 @@ function BarraDeCompra({ producto, cantidad, visible, alAgregar, alComprar }: Pr
       aria-hidden={!mostrar || undefined}
       className={cn(
         "fixed inset-x-0 z-40 border-border bg-card transition-[transform,visibility] duration-200",
-        celular ? "bottom-0 border-t pb-[env(safe-area-inset-bottom)] shadow-[0_-12px_32px_rgba(0,0,0,0.12)]" : "top-0 border-b shadow-[0_12px_32px_rgba(0,0,0,0.12)]",
+        celular ? "bottom-[var(--alto-del-aviso-de-cookies,0px)] border-t pb-[env(safe-area-inset-bottom)] shadow-[0_-12px_32px_rgba(0,0,0,0.12)]" : "top-0 border-b shadow-[0_12px_32px_rgba(0,0,0,0.12)]",
         mostrar ? "visible translate-y-0" : celular ? "invisible translate-y-full" : "invisible -translate-y-full",
       )}
     >
@@ -137,7 +127,9 @@ function CajaDeCompra({ producto }: { producto: ProductoPublico }) {
   const comparando = useComparador().some((p) => p.id === producto.id);
   const disponible = producto.hay_stock && producto.precio_final_ars !== null;
   const caja = useRef<HTMLDivElement>(null);
-  const pasada = useYaPasado(caja);
+  const celular = useEsCelular();
+  const { pasado, fueraDeVista } = useLugarEnPantalla(caja);
+  const conBarra = celular ? fueraDeVista : pasado;
   const comprarAhora = () => {
     agregarSinAviso(producto, cantidad);
     navigate("/carrito");
@@ -145,7 +137,7 @@ function CajaDeCompra({ producto }: { producto: ProductoPublico }) {
 
   return (
     <div ref={caja} className="flex flex-col gap-3.5 rounded-2xl border border-border bg-card p-5">
-      {disponible && <BarraDeCompra producto={producto} cantidad={cantidad} visible={pasada} alAgregar={() => agregarYAvisar(producto, cantidad)} alComprar={comprarAhora} />}
+      {disponible && <BarraDeCompra producto={producto} cantidad={cantidad} visible={conBarra} alAgregar={() => agregarYAvisar(producto, cantidad)} alComprar={comprarAhora} />}
       <PreciosDelProducto producto={producto} tamano="ficha" />
       {producto.precio_final_ars !== null && <SumasPuntos monto={producto.precio_final_ars * cantidad} prefijo="Sumás desde" />}
       <EstadoDeStock producto={producto} className="text-sm" />
@@ -360,7 +352,7 @@ export default function Producto() {
   // El mail «Ver tu opinión publicada» (api/_shared/avisos.ts) abre la ficha en #opiniones. Esa sección aparece recién
   // cuando llegan las opiniones, después que el producto: Tienda ya buscó esa parte de la página al entrar y no la
   // encontró. Se la lleva a la vista cuando aparece.
-  const { hash } = useLocation();
+  const { hash, pathname } = useLocation();
   const haySeccionDeOpiniones = conOpiniones !== null;
   useEffect(() => {
     if (haySeccionDeOpiniones && hash === "#opiniones") document.getElementById("opiniones")?.scrollIntoView({ behavior: "instant" });
@@ -370,6 +362,10 @@ export default function Producto() {
   // Precio, stock y opiniones del momento para Google: los del prerender son los del último despliegue.
   usarDatosEstructurados("producto", producto ? datosDelProducto(producto, opiniones) : null);
   usarNoIndexar(Boolean(producto?.tags?.includes(ETIQUETA_DE_PRUEBA)));
+
+  // En la página por la que se entró ya está a la vista la vista previa del servidor, con el nombre, la foto y el
+  // precio: se queda hasta que llega el producto, en vez de cambiarla por bloques grises.
+  if (cargando && hayVistaPrevia(pathname)) return <EsperaDePagina />;
 
   if (cargando) {
     return (
@@ -419,14 +415,16 @@ export default function Producto() {
   return (
     <Tienda>
       <div className="container mx-auto flex flex-col gap-10 px-4 pb-6 pt-5">
-        <MigasDePan migas={migas.length > 0 ? migas : [{ nombre: producto.nombre }]} />
+        {/* En el celular las migas no van: la categoría ya está en el renglón de la marca, justo abajo, y ese lugar
+            se lo queda la foto. */}
+        <div className="hidden md:block">
+          <MigasDePan migas={migas.length > 0 ? migas : [{ nombre: producto.nombre }]} />
+        </div>
 
-        <section className="-mt-4 flex flex-wrap items-start gap-8">
-          <div className="min-w-0 flex-[1.15_1_480px]">
-            <Galeria imagenes={imagenesDe(producto)} nombre={producto.nombre} />
-          </div>
-
-          <div className="flex min-w-0 flex-[1_1_420px] flex-col gap-[18px]">
+        {/* En el celular: el nombre, la foto y después el resto, con el precio y "Agregar" fijos abajo. En la compu,
+            la foto a la izquierda y todo lo demás en una columna a la derecha. */}
+        <section className="grid grid-cols-1 items-start gap-x-8 gap-y-3.5 md:-mt-4 md:gap-y-[18px] lg:grid-cols-[1.15fr_1fr] lg:grid-rows-[auto_1fr]">
+          <div className="flex min-w-0 flex-col gap-2.5 md:gap-[18px] lg:col-start-2 lg:row-start-1">
             <div className="flex flex-wrap items-center gap-2.5">
               {producto.marca && (
                 <Link
@@ -437,17 +435,24 @@ export default function Producto() {
                 </Link>
               )}
               {producto.categoria_nombre && producto.categoria_slug && (
-                <Link to={`/${producto.categoria_slug}`} className="text-sm text-muted-foreground hover:underline">
+                <Link to={`/${producto.categoria_slug}`} className="-my-2.5 py-2.5 text-sm text-muted-foreground hover:underline">
                   {producto.categoria_nombre}
                 </Link>
               )}
               {producto.oferta && <span className="rounded-chip bg-primary px-2.5 py-1 text-xs font-bold text-primary-foreground">Oferta</span>}
             </div>
             <div className="flex flex-col gap-1">
-              <h1 className="text-[26px] font-bold leading-tight md:text-[30px]">{producto.nombre}</h1>
+              <h1 className="text-[22px] font-bold leading-tight md:text-[30px]">{producto.nombre}</h1>
               {producto.sku && <p className="text-[13px] text-muted-foreground">Código {producto.sku}</p>}
               {conOpiniones && <CalificacionDelProducto resumen={conOpiniones.producto} />}
             </div>
+          </div>
+
+          <div className="min-w-0 lg:col-start-1 lg:row-span-2 lg:row-start-1">
+            <Galeria imagenes={imagenesDe(producto)} nombre={producto.nombre} />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-[18px] lg:col-start-2 lg:row-start-2">
             {producto.descripcion_corta && <p className="text-base leading-relaxed text-muted-foreground">{producto.descripcion_corta}</p>}
 
             {datos.length > 0 && (

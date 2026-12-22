@@ -378,7 +378,7 @@ export function PortadaDelInicio() {
                 onClick={() => setIndice(i)}
                 aria-label={`Ver la portada ${i + 1} de ${total}`}
                 aria-current={i === indice}
-                className={cn("h-2 rounded-full transition-all", i === indice ? "w-6 bg-primary" : "w-2 bg-input")}
+                className={cn("relative h-2 rounded-full transition-all before:absolute before:-inset-x-[3px] before:-inset-y-4 before:content-['']", i === indice ? "w-6 bg-primary" : "w-2 bg-input")}
               />
             ))}
           </div>

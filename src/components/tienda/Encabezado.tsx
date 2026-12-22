@@ -30,23 +30,28 @@ function useCategoriasConProductos(): CategoriaPublica[] {
   return categorias;
 }
 
+/**
+ * Los enlaces de servicio, arriba de todo. En el celular van en un solo renglón de 40 px de alto: cada enlace ocupa
+ * todo ese alto para que se pueda tocar sin errarle, aunque el texto y la píldora se vean chicos. En pantallas de
+ * menos de 360 px "Ayuda" no entra y queda en el pie.
+ */
 function FranjaDeServicio() {
   return (
     <div className="border-b border-border bg-background">
-      <div className="container mx-auto flex flex-wrap items-center justify-between gap-x-6 gap-y-1 px-4 py-1.5 text-xs sm:text-[13px]">
+      <div className="container mx-auto flex items-center justify-between gap-x-6 px-4 text-xs sm:flex-wrap sm:gap-y-1 sm:py-1.5 sm:text-[13px]">
         <p className="hidden flex-wrap gap-x-5 gap-y-0.5 text-muted-foreground sm:flex">
           <span>Envío a domicilio a todo el país, salvo Tierra del Fuego</span>
           <span className="hidden sm:inline">Precio final con IVA incluido</span>
         </p>
-        <nav aria-label="Ayuda" className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-1 sm:w-auto sm:justify-start">
-          <Link to="/ayuda" className="hover:underline">
+        <nav aria-label="Ayuda" className="flex w-full items-center justify-between gap-x-3 whitespace-nowrap sm:w-auto sm:justify-start sm:gap-x-4">
+          <Link to="/ayuda" className="hidden min-h-10 items-center hover:underline min-[360px]:flex sm:min-h-0">
             Ayuda
           </Link>
-          <Link to="/seguimiento" className="hover:underline">
+          <Link to="/seguimiento" className="flex min-h-10 items-center hover:underline sm:min-h-0">
             Seguí tu compra
           </Link>
-          <Link to="/arrepentimiento" className="rounded-chip border border-input px-3 py-0.5 font-bold hover:bg-secondary">
-            Botón de arrepentimiento
+          <Link to="/arrepentimiento" className="group flex min-h-10 items-center sm:min-h-0">
+            <span className="rounded-chip border border-input px-2.5 py-0.5 font-bold group-hover:bg-secondary sm:px-3">Botón de arrepentimiento</span>
           </Link>
         </nav>
       </div>
@@ -146,7 +151,7 @@ function Buscador({ categorias, compacto = false, className }: PropsDelBuscador)
       <form
         role="search"
         onSubmit={enviar}
-        className={cn("relative z-40 flex items-stretch overflow-hidden rounded-xl border border-input bg-background", compacto ? "h-10" : "h-12", conPanel && "border-foreground")}
+        className={cn("relative z-40 flex items-stretch overflow-hidden rounded-xl border border-input bg-background", compacto ? "h-10" : "h-11 md:h-12", conPanel && "border-foreground")}
       >
         {!compacto && (
           <>
@@ -186,7 +191,7 @@ function Buscador({ categorias, compacto = false, className }: PropsDelBuscador)
           }}
           onFocus={() => setAbierto(true)}
           onKeyDown={alTeclear}
-          placeholder={compacto && celular ? "Buscar" : "Buscá por modelo, marca o lo que necesitás"}
+          placeholder={compacto && celular ? "Buscar" : celular ? "Buscá por modelo o marca" : "Buscá por modelo, marca o lo que necesitás"}
           autoComplete="off"
           className={cn("min-w-0 flex-1 bg-transparent text-foreground placeholder:text-muted-foreground focus-visible:outline-none", compacto ? "px-3 text-[15px]" : "px-4 text-[15px]")}
         />
@@ -253,7 +258,7 @@ function MenuDeCategorias({ categorias, compacto = false }: { categorias: Catego
         aria-label={compacto ? "Categorías" : undefined}
         className={cn(
           "flex items-center gap-2.5 rounded-xl border border-border text-[15px] font-bold transition-colors",
-          compacto ? "h-10 px-2.5 md:px-3.5" : "h-12 px-4",
+          compacto ? "h-10 px-2.5 md:px-3.5" : "h-11 px-3.5 md:h-12 md:px-4",
           abierto ? "bg-accent" : "bg-secondary hover:bg-accent",
         )}
       >
@@ -402,6 +407,13 @@ function AccesoAlCarrito({ compacto = false }: { compacto?: boolean }) {
   );
 }
 
+/**
+ * En el celular la barra de categorías va solo en el inicio. En las demás páginas (un listado, una ficha, el carrito)
+ * la pantalla es para lo que se vino a ver: sin la barra, los productos y el precio aparecen sin tener que bajar. Las
+ * categorías, las ofertas y los regalos siguen a un toque, en el botón de al lado del logo.
+ */
+const conBarraDeCategoriasEnCelular = (pathname: string): boolean => pathname === "/";
+
 function NavegacionPorCategoria({ categorias }: { categorias: CategoriaPublica[] }) {
   const { pathname } = useLocation();
   const raizActual = useMemo(() => {
@@ -412,7 +424,7 @@ function NavegacionPorCategoria({ categorias }: { categorias: CategoriaPublica[]
   }, [categorias, pathname]);
 
   return (
-    <div className="border-t border-border">
+    <div className={cn("border-t border-border", !conBarraDeCategoriasEnCelular(pathname) && "hidden md:block")}>
       <nav aria-label="Categorías" className="container mx-auto flex items-center justify-between gap-6 overflow-x-auto px-4 [scrollbar-width:none]">
         <ul className="flex shrink-0 items-center gap-1">
           {/* En las fiestas, la guía de regalos va antes que las ofertas; fuera de fechas no ocupa lugar. */}
@@ -550,7 +562,7 @@ export function Encabezado() {
       <header ref={cabecera} className="relative z-40 bg-card">
         <FranjaDeFiestas />
         <FranjaDeServicio />
-        <div className="container mx-auto flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5">
+        <div className="container mx-auto flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-2.5 md:gap-y-3 md:py-3.5">
           <Link to="/" className="flex h-11 shrink-0 items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Teqo, inicio">
             <img src="/marca/teqo-encendido-fondo-claro.svg" alt="teqo." className="h-10 w-auto" />
           </Link>

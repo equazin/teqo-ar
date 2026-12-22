@@ -18,7 +18,7 @@ export function EncabezadoDeSeccion({ titulo, bajada, enlace, className }: Props
         {bajada && <p className="text-[15px] text-muted-foreground">{bajada}</p>}
       </div>
       {enlace && (
-        <Link to={enlace.ruta} className="text-sm font-bold hover:underline">
+        <Link to={enlace.ruta} className="-my-3 py-3 text-sm font-bold hover:underline">
           {enlace.texto} →
         </Link>
       )}

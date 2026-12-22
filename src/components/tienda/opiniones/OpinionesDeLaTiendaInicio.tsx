@@ -32,7 +32,7 @@ function NotaDeLaTienda({ promedio, cantidad }: { promedio: number; cantidad: nu
         <Estrellas valor={promedio} className="text-xl tracking-[2px] md:text-[22px]" />
         <span className="text-sm text-muted-foreground">{todasVerificadas(cantidad)}</span>
       </div>
-      <Link to="/opiniones" className="self-start text-sm font-bold hover:underline">
+      <Link to="/opiniones" className="-my-3 self-start py-3 text-sm font-bold hover:underline">
         Ver todas →
       </Link>
     </div>
