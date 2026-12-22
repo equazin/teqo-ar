@@ -63,7 +63,7 @@ export function armarPdfDelPedido(d: DatosDelComprobante, logo: string | null): 
   // Encabezado grafito con el logo, el número y el estado.
   doc.setFillColor(...GRAFITO);
   doc.rect(0, 0, ancho, 50, "F");
-  if (logo) doc.addImage(logo, "PNG", margen, 11, 34, 14.7);
+  if (logo) doc.addImage(logo, "PNG", margen, 11, 34, 14.7, undefined, "FAST");
   else {
     doc.setTextColor(255, 255, 255);
     doc.setFont("helvetica", "bold");
