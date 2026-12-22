@@ -5,6 +5,8 @@ export interface Product {
   description_short?: string;
   description_full?: string;
   image: string;
+  /** Las fotos del producto para la tienda. Si hay alguna, la tienda usa estas y no `image`. */
+  images?: string[];
   cost_price?: number;
   category: string;
   stock: number;

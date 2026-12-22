@@ -13,6 +13,8 @@ import {
 import { useAirSync } from "@/hooks/useAirSync";
 import { useElitSync } from "@/hooks/useElitSync";
 import { fetchAirProductsPage, type AirProduct } from "@/lib/api/airApi";
+import { cargarContextoDeAir, leerArticuloDeAir, type ContextoDeAir } from "@/lib/api/airSync";
+import { findProductByExactCode } from "@/lib/api/supplierSync";
 import { fetchElitProductsPagePayload, type ElitProduct, type ElitProductsQuery } from "@/lib/api/elitApi";
 import { supabase } from "@/lib/supabase";
 import { NewBytesImportar } from "./NewBytesImportar";
@@ -37,6 +39,10 @@ interface PreviewItem<T> {
   stock: number;
   stockSecondary?: number;
   stockSecondaryLabel?: string;
+  /** Una aclaración que se muestra debajo del nombre (AIR: el precio venía en pesos). */
+  note?: string;
+  /** Por qué este artículo no se puede importar; si está, no se puede elegir. */
+  unavailableReason?: string;
   raw: T;
 }
 
@@ -52,7 +58,7 @@ interface SystemCatalogProduct {
 
 interface SystemProductMatch {
   product: SystemCatalogProduct;
-  mode: "strong" | "model" | "name_exact" | "name_fuzzy";
+  mode: "linked" | "exact_code" | "strong" | "model" | "name_exact" | "name_fuzzy";
   score: number;
   sharedModelKeys?: string[];
 }
@@ -417,6 +423,8 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
   const [systemCatalogError, setSystemCatalogError] = useState("");
   const previewRequestLockRef = useRef(false);
   const previewMatchCacheRef = useRef(new Map<string, SystemProductMatch | null>());
+  // AIR: qué códigos ya están vinculados a un producto de la tienda.
+  const [airLinks, setAirLinks] = useState<Map<string, number>>(new Map());
 
   const isAnySyncRunning = air.running || elit.running || previewSyncing;
 
@@ -461,11 +469,20 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
     return { byStrongKey, byName, byModelKey };
   }, [systemCatalog]);
 
+  const systemById = useMemo(() => new Map(systemCatalog.map((product) => [product.id, product])), [systemCatalog]);
+
   useEffect(() => {
     previewMatchCacheRef.current.clear();
-  }, [systemCatalog, previewSupplier]);
+  }, [systemCatalog, previewSupplier, airLinks]);
 
   async function handleAirCatalog() {
+    const seguir = window.confirm(
+      "Esto da de alta en el catálogo todos los artículos de AIR que todavía no están en la tienda. " +
+        "Son miles, entran sin foto y sin publicar, y no hay forma de deshacerlo de una sola vez.\n\n" +
+        "Para sumar productos de a poco usá \"Preview y seleccion\".\n\n" +
+        "¿Querés traer todo el catálogo de AIR igual?",
+    );
+    if (!seguir) return;
     await air.runCatalogSync();
     onSyncDone?.();
   }
@@ -476,8 +493,40 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
   }
 
   async function handleAirIncoming() {
+    const seguir = window.confirm(
+      "Esto da de alta todos los artículos de AIR que están por entrar y todavía no están en la tienda, sin foto y sin publicar.\n\n¿Querés seguir?",
+    );
+    if (!seguir) return;
     await air.runIncomingSync();
     onSyncDone?.();
+  }
+
+  /** Los códigos de AIR que ya están vinculados a un producto, para mostrarlos como tales en la vista previa. */
+  async function loadAirLinks() {
+    try {
+      const { data: proveedor } = await supabase.from("suppliers").select("id").ilike("name", "AIR").maybeSingle();
+      if (!proveedor) {
+        setAirLinks(new Map());
+        return;
+      }
+      const vinculos = new Map<string, number>();
+      for (let desde = 0; ; desde += 1000) {
+        const { data, error } = await supabase
+          .from("product_suppliers")
+          .select("external_id, product_id")
+          .eq("supplier_id", (proveedor as { id: string }).id)
+          .range(desde, desde + 999);
+        if (error) break;
+        for (const fila of (data ?? []) as Array<{ external_id: string | null; product_id: number }>) {
+          const clave = normalizeToken(fila.external_id);
+          if (clave) vinculos.set(clave, fila.product_id);
+        }
+        if (!data || data.length < 1000) break;
+      }
+      setAirLinks(vinculos);
+    } catch {
+      setAirLinks(new Map());
+    }
   }
 
   async function handleElitCatalog() {
@@ -508,6 +557,9 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
     resetPreviewState(supplier);
     if (systemCatalog.length === 0) {
       await loadSystemCatalog();
+    }
+    if (supplier === "air") {
+      await loadAirLinks();
     }
     const initialCursor = supplier === "air" ? 0 : 1;
     await loadMorePreview(supplier, initialCursor, false);
@@ -547,19 +599,27 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
     }
   }
 
-  function mapAirPreviewItem(product: AirProduct): PreviewItem<AirProduct> {
-    const delayedStock = Number(product.lug?.disponible ?? 0);
+  function mapAirPreviewItem(product: AirProduct, contexto: ContextoDeAir): PreviewItem<AirProduct> {
+    // Lo mismo que después se guarda: costo en dólares con impuesto interno y stock de los depósitos elegidos.
+    const vista = leerArticuloDeAir(product, contexto);
     return {
       key: String(product.codigo ?? ""),
       sku: String(product.part_number ?? product.codigo ?? ""),
       name: String(product.descrip ?? "Producto AIR"),
-      brand: String(product.grupo ?? "AIR"),
+      brand: vista.marca ?? "",
       imageUrl: "",
-      cost: Number(product.precio ?? 0),
+      cost: vista.costoUsd ?? 0,
       currency: "USD",
-      stock: Number(product.ros?.disponible ?? 0),
-      stockSecondary: delayedStock > 0 ? delayedStock : undefined,
-      stockSecondaryLabel: delayedStock > 0 ? "LUG" : undefined,
+      stock: vista.stock,
+      stockSecondary: vista.stockEnOtros > 0 ? vista.stockEnOtros : undefined,
+      stockSecondaryLabel: vista.stockEnOtros > 0 ? "Otros dep." : undefined,
+      note: vista.costoUsd !== null && vista.moneda === "ARS" ? "AIR lo informa en pesos: se pasó a dólares con su cotización." : undefined,
+      unavailableReason:
+        vista.motivo === "sin_precio"
+          ? "AIR no informa el precio: no se puede importar."
+          : vista.motivo === "moneda"
+            ? "Viene en pesos y no se pudo leer la cotización de AIR: no se puede importar."
+            : undefined,
       raw: product,
     };
   }
@@ -655,6 +715,29 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
     const cacheKey = `${previewSupplier ?? "none"}:${item.key}:${normalizeToken(item.sku)}:${normalizeToken(item.name)}:${normalizeToken(item.brand)}`;
     if (previewMatchCacheRef.current.has(cacheKey)) {
       return previewMatchCacheRef.current.get(cacheKey) ?? null;
+    }
+
+    if (previewSupplier === "air") {
+      // AIR se vincula como al importar (syncSelectedAirProducts): el código ya vinculado o, si no, el número
+      // de parte o el EAN idénticos. Nada de códigos internos ni de nombres parecidos.
+      const raw = item.raw as AirProduct;
+      const vinculado = systemById.get(airLinks.get(normalizeToken(item.key)) ?? -1) ?? null;
+      const partNumber = String(raw.part_number ?? "").trim() || null;
+      const porCodigo = vinculado
+        ? null
+        : findProductByExactCode(systemCatalog, {
+            manufacturerPartNumber: partNumber,
+            ean: partNumber && /^\d{12,14}$/.test(partNumber) ? partNumber : null,
+            brand: item.brand,
+            name: item.name,
+          });
+      const resuelto: SystemProductMatch | null = vinculado
+        ? { product: vinculado, mode: "linked", score: 100 }
+        : porCodigo
+          ? { product: porCodigo, mode: "exact_code", score: 100 }
+          : null;
+      previewMatchCacheRef.current.set(cacheKey, resuelto);
+      return resuelto;
     }
 
     const previewBrand = getPreviewBrandToken(item);
@@ -862,7 +945,8 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
     try {
       if (supplier === "air") {
         const batch = await fetchAirProductsPage(cursor);
-        const mapped = batch.map(mapAirPreviewItem);
+        const contexto = await cargarContextoDeAir(batch);
+        const mapped = batch.map((product) => mapAirPreviewItem(product, contexto));
         setPreviewItems((prev) => (append ? [...prev, ...mapped] : mapped));
         setPreviewCursor(cursor + 1);
         setPreviewHasMore(batch.length === AIR_PAGE_SIZE);
@@ -903,6 +987,7 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
   }, [previewItems, previewQuery]);
 
   function togglePreviewSelect(key: string) {
+    if (previewItems.find((item) => item.key === key)?.unavailableReason) return;
     setPreviewSelected((prev) => {
       const next = new Set(prev);
       if (next.has(key)) {
@@ -920,6 +1005,7 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
   }
 
   function toggleForceCreate(key: string) {
+    if (previewItems.find((item) => item.key === key)?.unavailableReason) return;
     setPreviewForceCreate((prev) => {
       const next = new Set(prev);
       if (next.has(key)) {
@@ -937,8 +1023,8 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
   }
 
   function toggleSelectAllVisible() {
-    const visibleKeys = filteredPreview.map((item) => item.key);
-    const allSelected = visibleKeys.every((key) => previewSelected.has(key));
+    const visibleKeys = filteredPreview.filter((item) => !item.unavailableReason).map((item) => item.key);
+    const allSelected = visibleKeys.length > 0 && visibleKeys.every((key) => previewSelected.has(key));
     setPreviewSelected((prev) => {
       const next = new Set(prev);
       if (allSelected) {
@@ -966,6 +1052,7 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
         .map((item) => item.key);
       if (previewSupplier === "air") {
         const selectedProducts = selectedItems.map((item) => item.raw as AirProduct);
+        // Al importar se vuelve a leer con qué (depósitos, cotización): es lo mismo que mostró la vista previa.
         await air.runSelectedCatalogSync(selectedProducts, { forceCreateExternalIds });
       } else if (previewSupplier === "elit") {
         const selectedProducts = selectedItems.map((item) => item.raw as ElitProduct);
@@ -1002,11 +1089,11 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
           onExtraAction={handleAirIncoming}
           onPreview={() => openPreview("air")}
           fullLabel="Sync catalogo AIR"
-          fullHelp="Descarga y consolida todo el catalogo AIR."
+          fullHelp="Da de alta TODO el catálogo de AIR: miles de productos, sin foto y sin publicar. Pide confirmación."
           deltaLabel="Sync precios/stock AIR"
-          deltaHelp="Actualiza costos y stock sin reprocesar todo."
+          deltaHelp="Actualiza costo y stock de los productos ya vinculados a AIR. No da de alta nada."
           extraActionLabel="Sync entrantes AIR"
-          extraActionHelp="Solo agrega productos con stock entrante y fecha estimada."
+          extraActionHelp="Da de alta los que están por entrar, sin foto y sin publicar. Pide confirmación."
           previewLabel="Preview y seleccion"
           previewHelp="Muestra una vista previa para elegir que traer."
           isDark={isDark}
@@ -1038,6 +1125,7 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
         <ul className="list-disc list-inside space-y-1">
           <li>Los productos equivalentes se buscan por SKU, part number, EAN/GTIN, external_id y similitud de nombre/marca.</li>
           <li>Los costos se comparan en USD base para que AIR y ELIT compitan en la misma moneda.</li>
+          <li>AIR se vincula a un producto existente solo si el número de parte o el EAN son idénticos; el resto entra como producto nuevo, sin foto y sin publicar. El costo de AIR incluye impuestos internos y el stock sale de los depósitos elegidos en Precios › Dólar.</li>
           <li>El producto canonico sigue siendo editable desde admin: nombre, descripcion y categoria no se pisan en syncs posteriores.</li>
         </ul>
       </div>
@@ -1165,16 +1253,18 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
                         <input
                           type="checkbox"
                           checked={previewSelected.has(item.key)}
+                          disabled={Boolean(item.unavailableReason)}
                           onChange={() => togglePreviewSelect(item.key)}
-                          className="accent-[#2D9F6A]"
+                          className="accent-[#2D9F6A] disabled:opacity-40"
                         />
                       </td>
                       <td className="py-2">
                         <input
                           type="checkbox"
                           checked={previewForceCreate.has(item.key)}
+                          disabled={Boolean(item.unavailableReason)}
                           onChange={() => toggleForceCreate(item.key)}
-                          className="accent-amber-500"
+                          className="accent-amber-500 disabled:opacity-40"
                           title="Forzar alta como producto nuevo"
                         />
                       </td>
@@ -1194,13 +1284,23 @@ export function SupplierApisSyncTab({ isDark = true, userId, onSyncDone }: Props
                         <div>{item.name}</div>
                         {systemProduct ? (
                           <div className={`text-[11px] mt-0.5 ${dk("text-gray-500", "text-[#737373]")}`}>
-                            Compara con: {(systemProduct.sku || `#${systemProduct.id}`)} · {systemProduct.name}
+                            {systemMatch?.mode === "linked"
+                              ? "Ya vinculado a AIR: "
+                              : systemMatch?.mode === "exact_code"
+                                ? "Ya está en la tienda (mismo número de parte): "
+                                : "Compara con: "}
+                            {(systemProduct.sku || `#${systemProduct.id}`)} · {systemProduct.name}
                           </div>
                         ) : (
                           <div className={`text-[11px] mt-0.5 ${dk("text-gray-600", "text-[#a3a3a3]")}`}>
-                            Sin coincidencia automática
+                            {previewSupplier === "air" ? "Producto nuevo: entra sin foto y sin publicar" : "Sin coincidencia automática"}
                           </div>
                         )}
+                        {item.unavailableReason ? (
+                          <div className={`text-[11px] mt-0.5 ${dk("text-red-400", "text-red-600")}`}>{item.unavailableReason}</div>
+                        ) : item.note ? (
+                          <div className={`text-[11px] mt-0.5 ${dk("text-gray-500", "text-[#737373]")}`}>{item.note}</div>
+                        ) : null}
                         {previewForceCreate.has(item.key) ? (
                           <div className={`text-[11px] mt-0.5 ${dk("text-amber-300", "text-amber-700")}`}>
                             Alta forzada: se cargara como producto nuevo

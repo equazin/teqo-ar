@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { Tab } from "@/components/admin/layout/adminNavConfig";
-import type { ResumenDelTablero } from "@/lib/api/tablero";
+import { listaEnPalabras, mayoristasPorEstado, type ResumenDelTablero } from "@/lib/api/tablero";
 import { contar, diaYHora, entero, pesos } from "@/lib/panel/formatos";
 import type { GrupoDePedidos, PedidosEnCurso as EnCurso } from "@/lib/panel/ventas";
 import { Tarjeta } from "./piezas";
@@ -86,8 +86,11 @@ export function CatalogoYPrecios({
     catalogo.sinPublicar > 0 ? contar(catalogo.sinPublicar, "sin publicar", "sin publicar") : null,
     catalogo.precioManual > 0 ? contar(catalogo.precioManual, "con precio fijo en pesos", "con precio fijo en pesos") : null,
   ].filter((a): a is string => a !== null);
-  const conFalla = sincronizacion?.mayoristas.filter((m) => m.estado !== "ok").map((m) => m.nombre) ?? [];
-  const alDia = sincronizacion?.mayoristas.filter((m) => m.estado === "ok").map((m) => m.nombre) ?? [];
+  const { alDia, conFalla, sinCredenciales, apagados } = mayoristasPorEstado(sincronizacion);
+  const conProblema = [
+    conFalla.length > 0 ? `${listaEnPalabras(conFalla)}: con error` : null,
+    sinCredenciales.length > 0 ? `${listaEnPalabras(sinCredenciales)}: faltan las credenciales` : null,
+  ].filter((p): p is string => p !== null);
 
   return (
     <Tarjeta titulo="Catálogo y precios" className={className}>
@@ -116,12 +119,17 @@ export function CatalogoYPrecios({
         </div>
         <div className="flex items-baseline justify-between gap-3">
           <dt className="text-muted-foreground">Costos y stock de los mayoristas</dt>
-          <dd className={cn("text-right", conFalla.length > 0 ? "font-bold text-danger" : "text-foreground")}>
+          <dd className={cn("text-right", conProblema.length > 0 ? "font-bold text-danger" : "text-foreground")}>
             {!sincronizacion
               ? "Sin dato"
-              : conFalla.length > 0
-                ? `${conFalla.join(" y ")}: con error`
-                : `${alDia.length > 0 ? `${alDia.join(" y ")}, ` : ""}${diaYHora(sincronizacion.termino, ahora) || "sin fecha"}`}
+              : conProblema.length > 0
+                ? conProblema.join(". ")
+                : `${alDia.length > 0 ? `${listaEnPalabras(alDia)}, ` : ""}${diaYHora(sincronizacion.termino, ahora) || "sin fecha"}`}
+            {sincronizacion && conProblema.length === 0 && apagados.length > 0 && (
+              <span className="ml-1.5 font-normal text-muted-foreground">
+                ({listaEnPalabras(apagados)}: {apagados.length === 1 ? "apagado" : "apagados"})
+              </span>
+            )}
           </dd>
         </div>
       </dl>

@@ -3,7 +3,7 @@ import { isValidImageMime } from "@/lib/validateImageMime";
 import { Product } from "@/models/products";
 import { supabase } from "@/lib/supabase";
 import { backend, hasBackendUrl } from "@/lib/api/backend";
-import { storageUrl, PRODUCTS_BUCKET } from "@/lib/constants";
+import { subirFotoDeProducto } from "@/lib/api/fotosDelPanel";
 import {
   Upload, X, Plus,
   Star, Eye, AlertTriangle, Loader2,
@@ -157,14 +157,6 @@ export default function ProductForm({ onAdd, isDark = true, brands = [] }: { onA
     setErrors((p) => ({ ...p, image: "" }));
   }
 
-  async function uploadImage(file: File): Promise<string> {
-    const ext  = file.name.split(".").pop();
-    const path = `${Date.now()}.${ext}`;
-    const { error } = await supabase.storage.from("products").upload(path, file, { upsert: true });
-    if (error) throw error;
-    return storageUrl(PRODUCTS_BUCKET, path);
-  }
-
   /* ── specs ────────────────────────────────────────────── */
   function addSpec() { setSpecs((p) => [...p, { key: "", value: "" }]); }
   function setSpecField(i: number, field: keyof Spec, val: string) {
@@ -261,9 +253,10 @@ export default function ProductForm({ onAdd, isDark = true, brands = [] }: { onA
     if (!validate()) return;
 
     setSaving(true);
-    let imageUrl = "/placeholder.png";
+    // Sin foto queda vacío: la imagen de relleno no es una foto y no deja publicar el producto.
+    let imageUrl = "";
     if (imageFile) {
-      try { imageUrl = await uploadImage(imageFile); }
+      try { imageUrl = await subirFotoDeProducto(imageFile); }
       catch (err: any) { setErrors((p) => ({ ...p, image: "Error subiendo imagen: " + err.message })); setSaving(false); return; }
     }
 

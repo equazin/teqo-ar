@@ -262,7 +262,19 @@ function precargaDeImagen(direccion, medio = null) {
  * coinciden, la precarga baja una imagen que después no se usa.
  */
 function fotoDeLaFicha(direccion) {
-  if (/^https:\/\/static\.nb\.com\.ar\/i\//.test(direccion) || /^https:\/\/images\.elit\.com\.ar\/.+_l\.webp$/.test(direccion)) return `/_vercel/image?url=${encodeURIComponent(direccion)}&w=828&q=75`;
+  const porElServicio = (origen) => `/_vercel/image?url=${encodeURIComponent(origen)}&w=828&q=75`;
+  // Las fotos de la carpeta /fotos del sitio se piden por su camino: el servicio las toma del mismo despliegue.
+  const enElSitio = direccion.startsWith("/fotos/")
+    ? direccion
+    : sitio.startsWith("https://") && direccion.startsWith(`${sitio}/fotos/`)
+      ? direccion.slice(sitio.length)
+      : null;
+  if (enElSitio && !/[?#]/.test(enElSitio)) return porElServicio(enElSitio);
+  const base = (url ?? "").replace(/\/+$/, "");
+  const delDeposito = base.startsWith("https://") && direccion.startsWith(`${base}/storage/v1/object/public/products/`);
+  if (delDeposito || /^https:\/\/static\.nb\.com\.ar\/i\//.test(direccion) || /^https:\/\/images\.elit\.com\.ar\/.+_l\.webp$/.test(direccion)) {
+    return porElServicio(direccion);
+  }
   return direccion;
 }
 

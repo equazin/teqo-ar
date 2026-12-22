@@ -1,633 +1,192 @@
-import { createClient } from "@supabase/supabase-js";
+/**
+ * Buscador de fotos del panel (pantalla Imágenes). Solo para administradores y vendedores con sesión.
+ *
+ *   GET                                  → { configurado }: si está cargada la clave del servicio de búsqueda.
+ *   POST { accion: "buscar", productos } → busca fotos oficiales de hasta 3 productos y deja las que encuentra
+ *                                          como sugerencias pendientes. No asigna ninguna.
+ *   POST { accion: "traer", sugerencia } → baja la foto de una sugerencia pendiente y guarda una copia en el
+ *                                          depósito de la tienda. El panel la achica, la asigna y borra el original.
+ *
+ * Reglas (api/_shared/fotosReglas.ts): se busca por marca y número de parte, y solo se proponen fotos publicadas
+ * en un sitio del fabricante. Nada de otras tiendas ni de sitios de venta. Cada foto la aprueba una persona.
+ */
+import type { VercelRequest, VercelResponse } from "@vercel/node";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { descargarFoto, ErrorDeDescarga } from "./_shared/descargaDeFotos.js";
+import { consultasPara, elegirFotos, esCodigoParaBuscar, marcaEnElNombre, type CandidatoDeFoto, type ProductoParaFotos } from "./_shared/fotosReglas.js";
+import { buscarImagenes, claveDelBuscador, ErrorDelBuscador, FALTA_LA_CLAVE } from "./_shared/fotosServidor.js";
+import { fail, methodNotAllowed, ok } from "./_shared/http.js";
+import { getRoleFromRequest } from "./_shared/roles.js";
+import { getSupabaseAdmin, getSupabaseClient } from "./_shared/supabaseServer.js";
 
-export const config = { maxDuration: 120 };
+const PRODUCTOS_POR_PEDIDO = 3;
+const SUGERENCIAS_POR_PRODUCTO = 4;
+const ES_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
+type EstadoDeBusqueda = "sugeridas" | "sin_novedades" | "sin_resultados" | "sin_marca";
 
-interface ProductInput {
+interface ResultadoDeBusqueda {
+  productoId: number;
+  estado: EstadoDeBusqueda;
+  /** Sugerencias nuevas que quedaron pendientes. */
+  nuevas: number;
+  /** Resultados que se descartaron por no estar en un sitio del fabricante. */
+  deOtrosSitios: number;
+  /** Con qué marca y qué número de parte se buscó, para mostrarlo en el panel. */
+  marca: string | null;
+  codigo: string | null;
+  /** La marca no estaba cargada en el producto: se tomó de su nombre. */
+  marcaDelNombre: boolean;
+}
+
+interface FilaDeProducto {
   id: number;
-  name: string;
-  brand?: string | null;
-  sku?: string | null;
-  category?: string | null;
-  image?: string | null;
+  name: string | null;
+  name_custom: string | null;
+  name_original: string | null;
+  brand_name: string | null;
+  brand_id: string | null;
+  sku: string | null;
+  specs: Record<string, unknown> | null;
 }
 
-interface ImageResult {
-  url: string;
-  source: string;
-  score: number;
-  width?: number;
-  height?: number;
-  title?: string;
-}
+const cadena = (valor: unknown) => (typeof valor === "string" && valor.trim() !== "" ? valor.trim() : null);
 
-interface ProductResult {
-  productId: number;
-  action: "auto_assigned" | "suggested" | "skipped" | "already_has_image";
-  topImages: ImageResult[];
-  assignedUrl?: string;
-}
-
-interface RequestBody {
-  products?: ProductInput[];
-  mode?: "missing_only" | "all";
-  autoAssign?: boolean;
-  autoAssignThreshold?: number;
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function json(data: unknown, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      "Access-Control-Allow-Origin": "*",
-    },
-  });
-}
-
-function getSupabase(request: Request) {
-  const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "";
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    request.headers.get("x-supabase-apikey") ||
-    "";
-  if (!url || !key) {
-    throw new Error("Missing Supabase environment variables for image-finder");
+/** Las marcas del catálogo, por id. Si no se pueden leer, se sigue sin ellas. */
+async function marcasDelCatalogo(supabase: SupabaseClient): Promise<Map<string, string>> {
+  const { data } = await supabase.from("brands").select("id, name").eq("active", true).limit(2000);
+  const marcas = new Map<string, string>();
+  for (const marca of (data ?? []) as Array<{ id: string; name: string | null }>) {
+    const nombre = cadena(marca.name);
+    if (nombre) marcas.set(marca.id, nombre);
   }
-  return createClient<any>(url, key);
+  return marcas;
 }
 
-function normalize(value: string): string {
-  return value
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^\w\s-]/gi, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function tokenize(value: string): string[] {
-  return normalize(value)
-    .split(" ")
-    .filter((t) => t.length >= 2);
-}
-
-const NOISE_WORDS = new Set([
-  "para", "con", "sin", "los", "las", "del", "una", "uno",
-  "que", "por", "the", "and", "for", "with", "product",
-  "nuevo", "new", "modelo", "model", "serie", "series",
-  "equipo", "articulo", "accesorio", "hardware", "componente",
-  "tipo", "version",
-]);
-
-function buildQuery(product: ProductInput, strict = false): string {
-  const tokens = tokenize(product.name).filter((t) => !NOISE_WORDS.has(t));
-  const brandNorm = product.brand ? normalize(product.brand) : "";
-  if (brandNorm && !tokens.includes(brandNorm)) {
-    tokens.unshift(brandNorm);
-  }
-  const base = tokens.slice(0, 8);
-  if (strict) return base.join(" ");
-  return base.concat("product").join(" ");
-}
-
-// ---------------------------------------------------------------------------
-// Scoring (server-side version — mirrors imageScoring.ts logic)
-// ---------------------------------------------------------------------------
-
-const CLEAN_BG_DOMAINS = new Set([
-  "elit.com.ar", "clientes.elit.com.ar", "images.elit.com.ar",
-  "http2.mlstatic.com", "images-na.ssl-images-amazon.com",
-  "m.media-amazon.com", "images.samsung.com",
-]);
-
-const BLOCKED_URL_PATTERNS = [
-  /favicon/i, /logo/i, /banner/i, /sprite/i,
-  /icon[-_]/i, /placeholder/i, /no[-_]?image/i,
-  /\/thumb\//i,
-];
-
-function extractDomain(url: string): string {
-  try { return new URL(url).hostname.replace(/^www\./, ""); }
-  catch { return ""; }
-}
-
-function isBlocked(url: string): boolean {
-  return BLOCKED_URL_PATTERNS.some((p) => p.test(url));
-}
-
-function scoreImage(
-  candidate: { url: string; source: string; width?: number; height?: number; title?: string },
-  product: ProductInput
-): number {
-  const productTokens = tokenize(product.name).filter((t) => !NOISE_WORDS.has(t));
-  const candText = normalize(candidate.title || "") + " " + normalize(candidate.url);
-  const candTokens = new Set(tokenize(candText));
-
-  let nameHits = 0;
-  for (const t of productTokens) { if (candTokens.has(t)) nameHits++; }
-  const nameMatch = productTokens.length > 0
-    ? Math.min(1, nameHits / Math.max(productTokens.length * 0.6, 1))
-    : 0.3;
-
-  const brandNorm = product.brand ? normalize(product.brand) : "";
-  const brandMatch = brandNorm ? (candTokens.has(brandNorm) ? 1 : candText.includes(brandNorm) ? 0.7 : 0) : 0.5;
-
-  const minDim = Math.min(candidate.width || 0, candidate.height || 0);
-  const resolution = minDim >= 1000 ? 1 : minDim >= 500 ? (minDim - 500) / 500 : minDim > 0 ? 0 : 0.5;
-
-  const domain = extractDomain(candidate.url);
-  let cleanBg = 0.5;
-  if (CLEAN_BG_DOMAINS.has(domain)) cleanBg = 1;
-  if (domain.includes("mercadolibre") || domain.includes("mlstatic")) cleanBg = 0.9;
-
-  let productType = 0.5;
-  if (candidate.source === "supplier") productType = 1;
-  if (candidate.source === "mercadolibre") productType = 0.9;
-  if (candidate.source === "bing" || candidate.source === "serpapi" || candidate.source === "serper") productType = 0.6;
-
-  return Number(
-    (nameMatch * 0.4 + brandMatch * 0.2 + resolution * 0.15 + cleanBg * 0.15 + productType * 0.1).toFixed(4)
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-async function fetchWithTimeout(input: string, init: RequestInit = {}, ms = 8000): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  try {
-    return await fetch(input, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function mergeUniqueImages(candidates: ImageResult[]): ImageResult[] {
-  const seen = new Set<string>();
-  return candidates.filter((candidate) => {
-    const normalizedUrl = candidate.url.split("?")[0].toLowerCase();
-    if (seen.has(normalizedUrl)) return false;
-    seen.add(normalizedUrl);
-    return true;
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Image sources
-// ---------------------------------------------------------------------------
-
-let cachedMlToken = "";
-let mlTokenExpiresAt = 0;
-
-async function getMercadoLibreToken(): Promise<string> {
-  if (cachedMlToken && Date.now() < mlTokenExpiresAt) {
-    return cachedMlToken;
-  }
-  
-  const appId = process.env.MERCADOLIBRE_APP_ID?.trim() || "";
-  const clientSecret = process.env.MERCADOLIBRE_CLIENT_SECRET?.trim() || "";
-
-  if (!appId || !clientSecret) {
-    console.warn("[mercadolibre] Missing AppID or ClientSecret");
-    return "";
-  }
-  
-  if (!appId || !clientSecret) return "";
-
-  try {
-    const res = await fetchWithTimeout("https://api.mercadolibre.com/oauth/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
-      body: `grant_type=client_credentials&client_id=${appId}&client_secret=${clientSecret}`
-    });
-    
-    if (!res.ok) return "";
-    
-    const data = await res.json() as { access_token?: string; expires_in?: number };
-    if (data.access_token && data.expires_in) {
-      cachedMlToken = data.access_token;
-      mlTokenExpiresAt = Date.now() + (data.expires_in - 300) * 1000; // 5 min safety buffer
-      return cachedMlToken;
-    }
-    return "";
-  } catch {
-    return "";
-  }
-}
-
-async function searchBing(query: string): Promise<ImageResult[]> {
-  const apiKey = process.env.BING_SEARCH_API_KEY?.trim();
-  if (!apiKey) return [];
-
-  try {
-    const url = `https://api.bing.microsoft.com/v7.0/images/search?q=${encodeURIComponent(query)}&count=10&mkt=es-AR&safeSearch=Strict&minWidth=400&minHeight=400`;
-    const res = await fetchWithTimeout(url, {
-      headers: { "Ocp-Apim-Subscription-Key": apiKey },
-    });
-    if (!res.ok) return [];
-    const data = await res.json() as {
-      value?: Array<{
-        contentUrl: string;
-        width: number;
-        height: number;
-        name?: string;
-        hostPageDomainFriendlyName?: string;
-      }>;
-    };
-
-    return (data.value ?? [])
-      .filter((img) => !isBlocked(img.contentUrl))
-      .slice(0, 5)
-      .map((img) => ({
-        url: img.contentUrl,
-        source: "bing",
-        score: 0,
-        width: img.width,
-        height: img.height,
-        title: img.name || "",
-      }));
-  } catch {
-    return [];
-  }
-}
-
-async function searchSerper(query: string): Promise<ImageResult[]> {
-  const apiKey = process.env.SERPER_API_KEY?.trim() || "3aa3347944e5b83bf9e1095a881eb3ef91e715ae";
-  if (!apiKey) {
-    console.warn("[serper] Missing API Key");
-    return [];
-  }
-  if (!apiKey) return [];
-
-  try {
-    const res = await fetchWithTimeout("https://google.serper.dev/images", {
-      method: "POST",
-      headers: {
-        "X-API-KEY": apiKey,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({ q: query })
-    });
-    
-    if (!res.ok) return [];
-    
-    const data = await res.json() as {
-      images?: Array<{
-        title?: string;
-        imageUrl?: string;
-        imageWidth?: number;
-        imageHeight?: number;
-        source?: string;
-      }>;
-    };
-
-    return (data.images ?? [])
-      .filter((img) => img.imageUrl && !isBlocked(img.imageUrl))
-      .slice(0, 5)
-      .map((img) => ({
-        url: img.imageUrl || "",
-        source: "serper",
-        score: 0,
-        width: img.imageWidth,
-        height: img.imageHeight,
-        title: img.title || "",
-      }));
-  } catch {
-    return [];
-  }
-}
-
-async function searchSerpApi(query: string): Promise<ImageResult[]> {
-  const apiKey = process.env.SERPAPI_API_KEY?.trim();
-  if (!apiKey) return [];
-
-  try {
-    const url = `https://serpapi.com/search.json?engine=google_images&q=${encodeURIComponent(query)}&num=10&api_key=${apiKey}&gl=ar&hl=es`;
-    const res = await fetchWithTimeout(url);
-    if (!res.ok) return [];
-    const data = await res.json() as {
-      images_results?: Array<{
-        original: string;
-        original_width?: number;
-        original_height?: number;
-        title?: string;
-        source?: string;
-      }>;
-    };
-
-    return (data.images_results ?? [])
-      .filter((img) => img.original && !isBlocked(img.original))
-      .slice(0, 5)
-      .map((img) => ({
-        url: img.original,
-        source: "serpapi",
-        score: 0,
-        width: img.original_width,
-        height: img.original_height,
-        title: img.title || "",
-      }));
-  } catch {
-    return [];
-  }
-}
-
-async function searchMercadoLibre(query: string): Promise<ImageResult[]> {
-  try {
-    const url = `https://api.mercadolibre.com/sites/MLA/search?q=${encodeURIComponent(query)}&limit=5`;
-    const mlToken = await getMercadoLibreToken();
-    const headers: Record<string, string> = {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-      "Accept": "application/json"
-    };
-    if (mlToken) {
-      headers["Authorization"] = `Bearer ${mlToken}`;
-    }
-
-    const res = await fetchWithTimeout(url, { headers });
-    if (!res.ok) return [];
-    const data = await res.json() as {
-      results?: Array<{
-        title: string;
-        thumbnail: string;
-        thumbnail_id?: string;
-      }>;
-    };
-
-    return (data.results ?? [])
-      .filter((r) => r.thumbnail)
-      .map((r) => {
-        // Upgrade thumbnail from small to full-size
-        // MercadoLibre thumbnails use -I.jpg (small), we want -O.jpg (original)
-        const fullUrl = r.thumbnail.replace(/-I\.jpg$/i, "-O.jpg");
-        return {
-          url: fullUrl,
-          source: "mercadolibre",
-          score: 0,
-          width: undefined,
-          height: undefined,
-          title: r.title,
-        };
-      });
-  } catch {
-    return [];
-  }
-}
-
-async function getSupplierImages(
-  supabase: any,
-  productId: number
-): Promise<ImageResult[]> {
-  // Check product_suppliers for supplier images stored during sync
-  const { data: supplierLinks } = await supabase
-    .from("product_suppliers")
-    .select("supplier_id, external_id")
-    .eq("product_id", productId)
-    .eq("active", true);
-
-  if (!supplierLinks || supplierLinks.length === 0) return [];
-
-  // Get supplier names to know if it's ELIT (which has images)
-  const supplierIds = supplierLinks
-    .map((l: { supplier_id: string | null }) => l.supplier_id)
-    .filter(Boolean) as string[];
-  
-  if (supplierIds.length === 0) return [];
-
-  const { data: suppliers } = await supabase
-    .from("suppliers")
-    .select("id, name")
-    .in("id", supplierIds);
-
-  if (!suppliers) return [];
-
-  // For ELIT suppliers, try to get images from their API response cached in specs
-  const { data: product } = await supabase
-    .from("products")
-    .select("specs, image")
-    .eq("id", productId)
-    .single();
-
-  const images: ImageResult[] = [];
-  if (!product) return [];
-  
-  const specs = (product.specs ?? {}) as Record<string, unknown>;
-  
-  // Check if there's a supplier_image or elit_image in specs
-  const supplierImage = specs.supplier_image || specs.elit_image;
-  if (typeof supplierImage === "string" && supplierImage.startsWith("http")) {
-    images.push({
-      url: supplierImage,
-      source: "supplier",
-      score: 0,
-      title: "Imagen del proveedor",
-    });
-  }
-
-  // Check for supplier_images array in specs
-  const supplierImages = specs.supplier_images;
-  if (Array.isArray(supplierImages)) {
-    for (const imgUrl of supplierImages) {
-      if (typeof imgUrl === "string" && imgUrl.startsWith("http")) {
-        images.push({
-          url: imgUrl,
-          source: "supplier",
-          score: 0,
-          title: "Imagen del proveedor",
-        });
-      }
-    }
-  }
-
-  return images;
-}
-
-// ---------------------------------------------------------------------------
-// Main handler
-// ---------------------------------------------------------------------------
-
-export default async function handler(request: Request): Promise<Response> {
-  if (request.method === "OPTIONS") {
-    return new Response(null, {
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization, x-supabase-apikey",
-      },
-    });
-  }
-  if (request.method !== "POST") return json({ ok: false, error: "Use POST" }, 405);
-
-  let body: RequestBody;
-  try {
-    body = await request.json() as RequestBody;
-  } catch {
-    return json({ ok: false, error: "Invalid JSON" }, 400);
-  }
-
-  const products = body.products ?? [];
-  const autoAssign = body.autoAssign ?? false;
-  const autoAssignThreshold = body.autoAssignThreshold ?? 0.85;
-
-  if (products.length === 0) {
-    return json({
-      ok: true,
-      results: [],
-      summary: { total: 0, auto_assigned: 0, suggested: 0, skipped: 0, already_has_image: 0 },
-    });
-  }
-
-  let supabase: any;
-  try {
-    supabase = getSupabase(request);
-  } catch (error) {
-    return json({ ok: false, error: (error as Error).message }, 500);
-  }
-
-  const results: ProductResult[] = [];
-
-  for (const product of products) {
-    // Skip products that already have a valid image (unless in "all" mode)
-    if (body.mode === "missing_only" && product.image && product.image.startsWith("http")) {
-      results.push({
-        productId: product.id,
-        action: "already_has_image",
-        topImages: [],
-      });
-      continue;
-    }
-
-    const query = buildQuery(product);
-    const strictQuery = buildQuery(product, true);
-
-    // Prioritize the fastest/highest-signal sources first to avoid Vercel timeouts.
-    const [supplierImages, serperImages, mlImages] = await Promise.all([
-      getSupplierImages(supabase, product.id).catch(() => [] as ImageResult[]),
-      searchSerper(query).catch(() => [] as ImageResult[]),
-      searchMercadoLibre(strictQuery).catch(() => [] as ImageResult[]),
-    ]);
-
-    let allCandidates = mergeUniqueImages([
-      ...supplierImages,
-      ...serperImages,
-      ...mlImages,
-    ]);
-
-    // Bing is slower and noisier; use it only when the primary sources found too little.
-    if (allCandidates.length < 2) {
-      const bingImages = await searchBing(query).catch(() => [] as ImageResult[]);
-      allCandidates = mergeUniqueImages([...allCandidates, ...bingImages]);
-    }
-
-    // SerpAPI fallback only if we still have too few candidates
-    if (allCandidates.length < 3) {
-      const serpImages = await searchSerpApi(query).catch(() => [] as ImageResult[]);
-      allCandidates = mergeUniqueImages([...allCandidates, ...serpImages]);
-    }
-
-    if (allCandidates.length === 0) {
-      // Log the miss
-      await supabase.from("image_processing_log").insert({
-        product_id: product.id,
-        query,
-        source: "none",
-        action: "discarded",
-        score: 0,
-      });
-
-      results.push({ productId: product.id, action: "skipped", topImages: [] });
-      continue;
-    }
-
-    // Score all candidates
-    for (const candidate of allCandidates) {
-      candidate.score = scoreImage(candidate, product);
-    }
-
-    // Deduplicate & sort by score
-    const unique = mergeUniqueImages(allCandidates);
-    unique.sort((a, b) => b.score - a.score);
-
-    const top3 = unique.slice(0, 3);
-
-    // Save suggestions in DB (upsert to avoid duplicates)
-    for (const img of top3) {
-      await supabase.from("image_suggestions").upsert({
-        product_id: product.id,
-        image_url: img.url,
-        score: img.score,
-        source: img.source,
-        status: "pending",
-      }, { onConflict: "product_id,image_url" });
-    }
-
-    // Auto-assign if threshold met and enabled
-    const best = top3[0];
-    if (autoAssign && best && best.score >= autoAssignThreshold) {
-      await supabase
-        .from("products")
-        .update({ image: best.url })
-        .eq("id", product.id);
-
-      await supabase.from("image_processing_log").insert({
-        product_id: product.id,
-        query,
-        source: best.source,
-        image_url: best.url,
-        score: best.score,
-        action: "auto_assigned",
-      });
-
-      // Mark the suggestion as approved
-      await supabase
-        .from("image_suggestions")
-        .update({ status: "approved" })
-        .eq("product_id", product.id)
-        .eq("image_url", best.url);
-
-      results.push({
-        productId: product.id,
-        action: "auto_assigned",
-        topImages: top3,
-        assignedUrl: best.url,
-      });
-    } else {
-      // Log as suggested
-      await supabase.from("image_processing_log").insert({
-        product_id: product.id,
-        query,
-        source: best?.source ?? "none",
-        image_url: best?.url,
-        score: best?.score ?? 0,
-        action: "suggested",
-      });
-
-      results.push({
-        productId: product.id,
-        action: "suggested",
-        topImages: top3,
-      });
-    }
-  }
-
-  const summary = {
-    total: results.length,
-    auto_assigned: results.filter((r) => r.action === "auto_assigned").length,
-    suggested: results.filter((r) => r.action === "suggested").length,
-    skipped: results.filter((r) => r.action === "skipped").length,
-    already_has_image: results.filter((r) => r.action === "already_has_image").length,
+/**
+ * Lo que el buscador usa de un producto. La marca es la misma que muestra la tienda (la del producto, la de su
+ * ficha de marca o la que informó el mayorista); si no hay ninguna, una marca conocida que figure en el nombre.
+ */
+function paraFotos(fila: FilaDeProducto, marcas: Map<string, string>): { producto: ProductoParaFotos; marcaDelNombre: boolean } {
+  const specs = fila.specs ?? {};
+  const nombre = cadena(fila.name_custom) ?? cadena(fila.name_original) ?? cadena(fila.name) ?? "";
+  const guardada =
+    cadena(fila.brand_name) ?? (fila.brand_id ? (marcas.get(fila.brand_id) ?? null) : null) ?? cadena(specs.supplier_brand) ?? cadena(specs.elit_brand);
+  const conocidas = [...marcas.values()];
+  const delNombre = guardada ? null : (marcaEnElNombre(nombre, conocidas) ?? marcaEnElNombre(cadena(fila.name_original) ?? cadena(fila.name), conocidas));
+  return {
+    producto: { id: fila.id, nombre, marca: guardada ?? delNombre, codigo: cadena(specs.manufacturer_part_number) ?? cadena(fila.sku) },
+    marcaDelNombre: !guardada && delNombre !== null,
   };
+}
 
-  return json({ ok: true, results, summary });
+async function buscar(ids: number[]): Promise<ResultadoDeBusqueda[]> {
+  const supabase = getSupabaseAdmin();
+  const [{ data, error }, marcas] = await Promise.all([
+    supabase.from("products").select("id, name, name_custom, name_original, brand_name, brand_id, sku, specs").in("id", ids),
+    marcasDelCatalogo(supabase),
+  ]);
+  if (error) throw new Error(`No se pudieron leer los productos: ${error.message}`);
+
+  const resultados: ResultadoDeBusqueda[] = [];
+  for (const fila of (data ?? []) as FilaDeProducto[]) {
+    const { producto, marcaDelNombre } = paraFotos(fila, marcas);
+    const buscado = { marca: producto.marca, codigo: esCodigoParaBuscar(producto.codigo) ? producto.codigo : null, marcaDelNombre };
+    const consultas = consultasPara(producto);
+    if (consultas.length === 0) {
+      resultados.push({ productoId: producto.id, estado: "sin_marca", nuevas: 0, deOtrosSitios: 0, ...buscado });
+      continue;
+    }
+
+    // Primero la búsqueda por número de parte; la del nombre solo si esa no alcanzó.
+    const candidatos: CandidatoDeFoto[] = [];
+    let eleccion = elegirFotos(candidatos, producto, SUGERENCIAS_POR_PRODUCTO);
+    for (const consulta of consultas) {
+      candidatos.push(...(await buscarImagenes(consulta)));
+      eleccion = elegirFotos(candidatos, producto, SUGERENCIAS_POR_PRODUCTO);
+      if (eleccion.elegidas.length >= 2) break;
+    }
+
+    const { data: previas, error: errorPrevias } = await supabase.from("image_suggestions").select("image_url").eq("product_id", producto.id);
+    if (errorPrevias) throw new Error(`No se pudieron leer las sugerencias: ${errorPrevias.message}`);
+    const yaVistas = new Set(((previas ?? []) as Array<{ image_url: string }>).map((p) => p.image_url));
+    // Las que ya se propusieron no vuelven a quedar pendientes: si se descartó una foto, sigue descartada.
+    const nuevas = eleccion.elegidas.filter((foto) => !yaVistas.has(foto.url));
+
+    if (nuevas.length > 0) {
+      const { error: errorAlta } = await supabase
+        .from("image_suggestions")
+        .insert(nuevas.map((foto) => ({ product_id: producto.id, image_url: foto.url, score: foto.puntaje, source: foto.sitio, status: "pending" })));
+      if (errorAlta) throw new Error(`No se pudieron guardar las sugerencias: ${errorAlta.message}`);
+    }
+    const mejor = nuevas[0] ?? eleccion.elegidas[0];
+    await supabase.from("image_processing_log").insert({
+      product_id: producto.id,
+      query: consultas.join(" | ").slice(0, 300),
+      source: mejor?.sitio ?? "ninguno",
+      image_url: mejor?.url ?? null,
+      score: mejor?.puntaje ?? 0,
+      action: nuevas.length > 0 ? "suggested" : "discarded",
+    });
+
+    resultados.push({
+      productoId: producto.id,
+      estado: nuevas.length > 0 ? "sugeridas" : eleccion.elegidas.length > 0 ? "sin_novedades" : "sin_resultados",
+      nuevas: nuevas.length,
+      deOtrosSitios: eleccion.deOtrosSitios,
+      ...buscado,
+    });
+  }
+  return resultados;
+}
+
+async function traer(sugerenciaId: string): Promise<{ url: string; ruta: string; tipo: string; bytes: number }> {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase.from("image_suggestions").select("id, product_id, image_url, source, status").eq("id", sugerenciaId).maybeSingle();
+  if (error) throw new Error(`No se pudo leer la sugerencia: ${error.message}`);
+  const sugerencia = data as { id: string; product_id: number; image_url: string; source: string | null; status: string } | null;
+  if (!sugerencia) throw new ErrorDeDescarga("Esa sugerencia ya no existe.");
+  if (sugerencia.status !== "pending") throw new ErrorDeDescarga("Esa sugerencia ya se resolvió.");
+
+  const foto = await descargarFoto(sugerencia.image_url, sugerencia.source);
+  const ruta = `originales/${sugerencia.product_id}-${Date.now()}.${foto.extension}`;
+  const { error: errorAlSubir } = await supabase.storage.from("products").upload(ruta, foto.bytes, { contentType: foto.tipo, cacheControl: "31536000", upsert: false });
+  if (errorAlSubir) throw new Error(`No se pudo guardar la foto en la tienda: ${errorAlSubir.message}`);
+  const { data: publica } = supabase.storage.from("products").getPublicUrl(ruta);
+  return { url: publica.publicUrl, ruta, tipo: foto.tipo, bytes: foto.bytes.length };
+}
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== "GET" && req.method !== "POST") return methodNotAllowed(res, ["GET", "POST"]);
+
+  try {
+    const rol = await getRoleFromRequest(req, getSupabaseClient(req));
+    if (rol === "anonymous") return fail(res, "Iniciá sesión en el panel para usar el buscador de fotos.", 401);
+    if (rol !== "admin" && rol !== "vendedor") return fail(res, "El buscador de fotos es solo para administradores y vendedores.", 403);
+
+    if (req.method === "GET") return ok(res, { configurado: claveDelBuscador() !== "" });
+
+    const cuerpo = (req.body ?? {}) as { accion?: unknown; productos?: unknown; sugerencia?: unknown };
+
+    if (cuerpo.accion === "buscar") {
+      if (!claveDelBuscador()) return fail(res, FALTA_LA_CLAVE, 503);
+      const ids = [...new Set((Array.isArray(cuerpo.productos) ? cuerpo.productos : []).map(Number).filter((id) => Number.isInteger(id) && id > 0))];
+      if (ids.length === 0) return fail(res, "Indicá al menos un producto.", 400);
+      if (ids.length > PRODUCTOS_POR_PEDIDO) return fail(res, `Se buscan hasta ${PRODUCTOS_POR_PEDIDO} productos por pedido.`, 400);
+      return ok(res, { resultados: await buscar(ids) });
+    }
+
+    if (cuerpo.accion === "traer") {
+      const id = typeof cuerpo.sugerencia === "string" ? cuerpo.sugerencia : "";
+      if (!ES_UUID.test(id)) return fail(res, "La sugerencia no es válida.", 400);
+      return ok(res, await traer(id));
+    }
+
+    return fail(res, "Acción desconocida.", 400);
+  } catch (e: unknown) {
+    if (e instanceof ErrorDelBuscador) return fail(res, e.message, e.motivo === "cupo" ? 429 : e.motivo === "sin_clave" || e.motivo === "clave" ? 503 : 502);
+    if (e instanceof ErrorDeDescarga) return fail(res, e.message, 422);
+    console.error("[image-finder]", e instanceof Error ? e.message : String(e));
+    return fail(res, e instanceof Error ? e.message : "No se pudo completar el pedido.", 500);
+  }
 }

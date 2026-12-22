@@ -1,0 +1,362 @@
+/**
+ * Las reglas para leer un artículo de AIR (api.air-intra.com), sin red ni variables de entorno. Las usan la
+ * sincronización automática (api/_shared/airServidor.ts) y la importación del panel (src/lib/api/airSync.ts),
+ * para que las dos calculen el mismo costo y el mismo stock.
+ *
+ * Un artículo de AIR trae, entre otros: codigo, descrip, part_number, precio (sin IVA ni impuestos internos),
+ * moneda ("DOL" o pesos), impuesto_iva e impuesto_interno {alicuota, base_imponible, impuesto_determinado} y el
+ * stock por depósito: ros (Rosario), lug (Lugano), cba (Córdoba), mza (Mendoza) y air (General), cada uno con
+ * {fisico, disponible, entrante}. No trae fotos.
+ *
+ * - Costo: precio más el impuesto interno (el IVA es crédito fiscal, el interno no). Si viene en pesos se pasa a
+ *   dólares con la cotización que AIR informa al ingresar.
+ * - Stock: la suma de lo disponible en los depósitos elegidos en el panel (por defecto, Rosario). "General" no se
+ *   ofrece: no es la suma de los otros y no está documentado qué cuenta.
+ */
+
+export type DepositoDeAir = "ros" | "lug" | "cba" | "mza";
+
+export const DEPOSITOS_DE_AIR: ReadonlyArray<{ clave: DepositoDeAir; nombre: string }> = [
+  { clave: "ros", nombre: "Rosario" },
+  { clave: "lug", nombre: "Lugano" },
+  { clave: "cba", nombre: "Córdoba" },
+  { clave: "mza", nombre: "Mendoza" },
+];
+
+export const DEPOSITOS_POR_DEFECTO: readonly DepositoDeAir[] = ["ros"];
+
+/** Días que suma un producto que no está en Rosario y viaja desde otro depósito. */
+const DEMORA_DESDE_OTRO_DEPOSITO = 3;
+
+export interface StockDeAir {
+  name?: unknown;
+  fisico?: unknown;
+  disponible?: unknown;
+  entrante?: unknown;
+}
+
+export interface ImpuestoDeAir {
+  alicuota?: unknown;
+  base_imponible?: unknown;
+  impuesto_determinado?: unknown;
+}
+
+export interface ArticuloDeAir {
+  codigo?: unknown;
+  descrip?: unknown;
+  part_number?: unknown;
+  precio?: unknown;
+  moneda?: unknown;
+  impuesto_iva?: ImpuestoDeAir | null;
+  impuesto_interno?: ImpuestoDeAir | null;
+  ros?: StockDeAir | null;
+  lug?: StockDeAir | null;
+  cba?: StockDeAir | null;
+  mza?: StockDeAir | null;
+  air?: StockDeAir | null;
+  [clave: string]: unknown;
+}
+
+/** Los campos de product_suppliers que salen de un artículo de AIR. */
+export interface CamposDeAir {
+  cost_price: number;
+  source_cost_price: number;
+  source_currency: "USD" | "ARS";
+  source_exchange_rate: number | null;
+  stock_available: number;
+  active: boolean;
+  lead_time_days: number;
+}
+
+export type LecturaDeArticulo =
+  | { ok: true; campos: CamposDeAir }
+  /** sin_precio: AIR no informa precio. moneda: está en pesos sin cotización, o en una moneda que no se reconoce. */
+  | { ok: false; motivo: "sin_precio" | "moneda" };
+
+const redondear = (valor: number, decimales: number) => Number(valor.toFixed(decimales));
+
+/** Un número de AIR: acepta números y textos como "1480.00", "1.480,50" o "1480,5". */
+export function numeroDeAir(valor: unknown): number {
+  if (typeof valor === "number") return Number.isFinite(valor) ? valor : 0;
+  if (typeof valor !== "string") return 0;
+  let texto = valor.trim().replace(/\s+/g, "");
+  if (!texto) return 0;
+  if (texto.includes(",") && texto.includes(".")) {
+    texto = texto.lastIndexOf(",") > texto.lastIndexOf(".") ? texto.replace(/\./g, "").replace(",", ".") : texto.replace(/,/g, "");
+  } else if (texto.includes(",")) {
+    texto = texto.replace(",", ".");
+  }
+  const n = Number(texto);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** El código de un artículo para compararlo: sin espacios, sin ceros a la izquierda y en mayúsculas. */
+export function claveDeCodigo(valor: unknown): string {
+  return String(valor ?? "")
+    .trim()
+    .replace(/^0+(?=.)/, "")
+    .toUpperCase();
+}
+
+/** Los depósitos de una configuración guardada: solo los conocidos, sin repetir; si no queda ninguno, Rosario. */
+export function depositosValidos(valor: unknown): DepositoDeAir[] {
+  const conocidos = new Set<string>(DEPOSITOS_DE_AIR.map((d) => d.clave));
+  const elegidos = Array.isArray(valor) ? valor.filter((v): v is DepositoDeAir => typeof v === "string" && conocidos.has(v)) : [];
+  const unicos = DEPOSITOS_DE_AIR.map((d) => d.clave).filter((clave) => elegidos.includes(clave));
+  return unicos.length > 0 ? unicos : [...DEPOSITOS_POR_DEFECTO];
+}
+
+/** "DOL" es dólares; sin dato se toma como dólares, que es como AIR publica su lista. Nulo si no se reconoce. */
+export function monedaDeAir(valor: unknown): "USD" | "ARS" | null {
+  const texto = String(valor ?? "").trim().toUpperCase();
+  if (!texto) return "USD";
+  if (/^(DOL|USD|U\$S|US\$)/.test(texto)) return "USD";
+  if (/^(PES|ARS|\$)/.test(texto)) return "ARS";
+  return null;
+}
+
+/** El impuesto interno de un artículo, en la moneda del precio. */
+function impuestoInterno(articulo: ArticuloDeAir, precio: number): number {
+  const interno = articulo.impuesto_interno;
+  if (!interno) return 0;
+  const determinado = numeroDeAir(interno.impuesto_determinado);
+  if (determinado > 0) return determinado;
+  const alicuota = numeroDeAir(interno.alicuota);
+  if (alicuota <= 0) return 0;
+  const base = numeroDeAir(interno.base_imponible) || precio;
+  return (base * alicuota) / 100;
+}
+
+/** Lo disponible en los depósitos elegidos y la demora si no hay nada en Rosario. */
+export function stockDeAir(articulo: ArticuloDeAir, depositos: readonly DepositoDeAir[]): { disponible: number; demora: number } {
+  const elegidos = depositos.length > 0 ? depositos : DEPOSITOS_POR_DEFECTO;
+  const de = (clave: DepositoDeAir) => Math.max(0, Math.floor(numeroDeAir(articulo[clave]?.disponible)));
+  const disponible = elegidos.reduce((total, clave) => total + de(clave), 0);
+  const enRosario = elegidos.includes("ros") ? de("ros") : 0;
+  return { disponible, demora: disponible > 0 && enRosario <= 0 ? DEMORA_DESDE_OTRO_DEPOSITO : 0 };
+}
+
+/** Lo que está por entrar a cualquiera de los depósitos de AIR. */
+export function entranteDeAir(articulo: ArticuloDeAir): number {
+  return (["ros", "lug", "cba", "mza", "air"] as const).reduce((total, clave) => total + Math.max(0, numeroDeAir(articulo[clave]?.entrante)), 0);
+}
+
+/**
+ * Costo comparable en dólares, stock y demora de un artículo de AIR.
+ * `cotizacion` es el dólar que AIR informa al ingresar (campo cotiza); solo hace falta para los precios en pesos.
+ */
+export function camposDeAir(articulo: ArticuloDeAir, opciones: { cotizacion: number | null; depositos: readonly DepositoDeAir[] }): LecturaDeArticulo {
+  const precio = numeroDeAir(articulo.precio);
+  if (precio <= 0) return { ok: false, motivo: "sin_precio" };
+  const moneda = monedaDeAir(articulo.moneda);
+  if (!moneda) return { ok: false, motivo: "moneda" };
+  const cotizacion = opciones.cotizacion && opciones.cotizacion > 0 ? opciones.cotizacion : null;
+  if (moneda === "ARS" && !cotizacion) return { ok: false, motivo: "moneda" };
+
+  const original = redondear(precio + impuestoInterno(articulo, precio), 4);
+  const enDolares = moneda === "ARS" ? redondear(original / (cotizacion as number), 4) : original;
+  const { disponible, demora } = stockDeAir(articulo, opciones.depositos);
+  return {
+    ok: true,
+    campos: {
+      cost_price: enDolares,
+      source_cost_price: original,
+      source_currency: moneda,
+      source_exchange_rate: cotizacion,
+      stock_available: disponible,
+      active: true,
+      lead_time_days: demora,
+    },
+  };
+}
+
+// ── De una lectura de AIR a los cambios en las filas vinculadas ───────────────
+
+/** Una fila de product_suppliers vinculada a AIR. */
+export interface FilaDeAir {
+  id: string;
+  product_id: number;
+  supplier_id: string;
+  external_id: string | null;
+  cost_price: number | null;
+  stock_available: number | null;
+  active: boolean | null;
+  last_synced_at: string | null;
+}
+
+export interface CambiosDeAir {
+  /** Filas con el costo y el stock que informó AIR. */
+  encontradas: Array<Record<string, unknown>>;
+  /** Filas que quedan sin stock y conservan el último costo. */
+  sinStock: Array<Record<string, unknown>>;
+  /** Productos a los que hay que pasarles costo o stock nuevos. */
+  cambiados: number[];
+  /** Vinculados que AIR ya no devuelve, o devuelve sin precio. */
+  noEncontrados: number;
+  /** Vinculados con un precio en pesos que no se pudo pasar a dólares: no se tocaron. */
+  omitidos: number;
+  /** Vinculados con stock por los que se preguntó y AIR no contestó nada confiable: no se tocaron. */
+  sinNoticias: number;
+  /** De esos, los que llevaban más de HORAS_SIN_NOTICIAS sin confirmarse y por eso quedaron sin stock. */
+  vencidos: number;
+}
+
+/** Pasado este tiempo sin que AIR confirme un producto por el que se le pregunta, deja de ofrecerse su stock. */
+export const HORAS_SIN_NOTICIAS = 48;
+
+const cambio = (a: number, b: number) => Math.abs(a - b) >= 0.005;
+
+/**
+ * Qué hay que escribir en las filas vinculadas a AIR después de una lectura (ver stockYPrecioDeAir):
+ * - AIR devolvió el artículo con un precio que se puede leer: costo y stock nuevos.
+ * - AIR contestó por esa lista y el artículo no vino, o vino sin precio: queda sin stock y conserva el costo.
+ * - Vino en pesos y no hay cotización: no se toca.
+ * - Se preguntó y AIR no contestó nada confiable: no se toca, salvo que tenga stock y lleve más de 48 horas sin
+ *   confirmarse; ahí queda sin stock, para no vender algo que AIR dejó de informar.
+ * - No se llegó a preguntar (faltó tiempo): no se toca; las más viejas van primero en la próxima corrida.
+ */
+export function cambiosDeAir(
+  filas: readonly FilaDeAir[],
+  lectura: { articulos: ReadonlyMap<string, ArticuloDeAir>; consultados: ReadonlySet<string>; preguntados: ReadonlySet<string> },
+  opciones: { cotizacion: number | null; depositos: readonly DepositoDeAir[]; ahora: Date },
+): CambiosDeAir {
+  const ahora = opciones.ahora.toISOString();
+  const limite = opciones.ahora.getTime() - HORAS_SIN_NOTICIAS * 60 * 60_000;
+  const cambios: CambiosDeAir = { encontradas: [], sinStock: [], cambiados: [], noEncontrados: 0, omitidos: 0, sinNoticias: 0, vencidos: 0 };
+  const cambiados = new Set<number>();
+
+  for (const fila of filas) {
+    const clave = claveDeCodigo(fila.external_id);
+    if (!clave) continue;
+    const base = { id: fila.id, product_id: fila.product_id, supplier_id: fila.supplier_id, last_synced_at: ahora, updated_at: ahora };
+    const stock = fila.stock_available ?? 0;
+    const dejarSinStock = () => {
+      if (stock !== 0) cambiados.add(fila.product_id);
+      cambios.sinStock.push({ ...base, stock_available: 0 });
+    };
+
+    if (!lectura.consultados.has(clave)) {
+      if (!lectura.preguntados.has(clave) || stock <= 0) continue;
+      cambios.sinNoticias += 1;
+      const ultima = fila.last_synced_at ? Date.parse(fila.last_synced_at) : Number.NaN;
+      if (Number.isFinite(ultima) && ultima < limite) {
+        cambios.vencidos += 1;
+        dejarSinStock();
+      }
+      continue;
+    }
+
+    const articulo = lectura.articulos.get(clave);
+    const leido = articulo ? camposDeAir(articulo, opciones) : null;
+    if (leido && leido.ok) {
+      const { campos } = leido;
+      if (cambio(Number(fila.cost_price ?? 0), campos.cost_price) || stock !== campos.stock_available || fila.active !== campos.active) {
+        cambiados.add(fila.product_id);
+      }
+      cambios.encontradas.push({ ...base, ...campos });
+    } else if (leido && "motivo" in leido && leido.motivo === "moneda") {
+      cambios.omitidos += 1;
+    } else {
+      cambios.noEncontrados += 1;
+      dejarSinStock();
+    }
+  }
+  cambios.cambiados = [...cambiados];
+  return cambios;
+}
+
+// ── Metadatos (q=get_meta) ───────────────────────────────────────────────────
+// La documentación de AIR nombra la consulta pero no dice qué devuelve. Se guarda solo la forma de la respuesta
+// (nombres de campos, cuántas fotos y de qué servidor), nunca los valores.
+
+export interface FormaDeMetadatos {
+  /** Qué devolvió AIR: un objeto, una lista, un texto suelto o nada. */
+  tipo: "objeto" | "lista" | "texto" | "vacio";
+  /** Los nombres de los campos con su ruta, sin valores. */
+  campos: string[];
+  /** Cuántas direcciones de imagen aparecen. */
+  imagenes: number;
+  /** Los servidores de esas imágenes. */
+  servidores: string[];
+  /** Los campos que traen un texto largo: una descripción o una ficha técnica. */
+  textos: string[];
+}
+
+const DIRECCION_DE_IMAGEN = /https?:\/\/[^\s"'<>\\)]+?\.(?:jpe?g|png|webp|avif|gif)(?:\?[^\s"'<>\\)]*)?/gi;
+const NOMBRE_DE_FOTO = /ima?gen|image|foto|photo|picture|thumb|galer/i;
+const MAXIMO_DE_CAMPOS = 60;
+const MAXIMO_DE_NODOS = 4000;
+
+function recorrer(valor: unknown, ruta: string, visitar: (ruta: string, clave: string, valor: unknown) => void, estado: { nodos: number }, nivel = 0): void {
+  if (estado.nodos > MAXIMO_DE_NODOS || nivel > 5) return;
+  estado.nodos += 1;
+  if (Array.isArray(valor)) {
+    for (const item of valor.slice(0, 40)) recorrer(item, `${ruta}[]`, visitar, estado, nivel + 1);
+    return;
+  }
+  if (valor && typeof valor === "object") {
+    for (const [clave, hijo] of Object.entries(valor as Record<string, unknown>)) {
+      const propia = ruta ? `${ruta}.${clave}` : clave;
+      visitar(propia, clave, hijo);
+      recorrer(hijo, propia, visitar, estado, nivel + 1);
+    }
+  }
+}
+
+/** Las direcciones de imagen que aparecen en cualquier parte de una respuesta de metadatos, sin repetir. */
+export function imagenesDeMetadatos(crudo: unknown): string[] {
+  const encontradas = new Set<string>();
+  const mirar = (clave: string, valor: unknown) => {
+    if (typeof valor !== "string") return;
+    for (const coincidencia of valor.match(DIRECCION_DE_IMAGEN) ?? []) encontradas.add(coincidencia);
+    const texto = valor.trim();
+    if (NOMBRE_DE_FOTO.test(clave) && /^https?:\/\/\S+$/.test(texto)) encontradas.add(texto);
+  };
+  if (typeof crudo === "string") mirar("", crudo);
+  const visitarLista = (valor: unknown) => {
+    if (Array.isArray(valor)) for (const item of valor) if (typeof item === "string") mirar("", item);
+  };
+  visitarLista(crudo);
+  recorrer(
+    crudo,
+    "",
+    (_ruta, clave, valor) => {
+      mirar(clave, valor);
+      if (Array.isArray(valor)) for (const item of valor) if (typeof item === "string") mirar(clave, item);
+    },
+    { nodos: 0 },
+  );
+  return [...encontradas].filter((url) => url.startsWith("https://") || url.startsWith("http://"));
+}
+
+/** La forma de una respuesta de metadatos: qué campos trae y si hay fotos, sin copiar ningún valor. */
+export function formaDeMetadatos(crudo: unknown): FormaDeMetadatos {
+  const campos = new Set<string>();
+  const textos = new Set<string>();
+  recorrer(
+    crudo,
+    "",
+    (ruta, _clave, valor) => {
+      if (campos.size < MAXIMO_DE_CAMPOS) campos.add(ruta);
+      if (typeof valor === "string" && valor.trim().length >= 120 && textos.size < 12) textos.add(ruta);
+    },
+    { nodos: 0 },
+  );
+  const imagenes = imagenesDeMetadatos(crudo);
+  const servidores = new Set<string>();
+  for (const url of imagenes) {
+    try {
+      servidores.add(new URL(url).hostname);
+    } catch {
+      // Una dirección mal formada no suma servidor.
+    }
+  }
+  const vacio = crudo === null || crudo === undefined || crudo === "" || (Array.isArray(crudo) && crudo.length === 0) || (typeof crudo === "object" && !Array.isArray(crudo) && Object.keys(crudo as object).length === 0);
+  return {
+    tipo: vacio ? "vacio" : Array.isArray(crudo) ? "lista" : typeof crudo === "object" ? "objeto" : "texto",
+    campos: [...campos],
+    imagenes: imagenes.length,
+    servidores: [...servidores].slice(0, 6),
+    textos: [...textos],
+  };
+}

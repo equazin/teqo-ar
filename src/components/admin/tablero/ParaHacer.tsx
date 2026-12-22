@@ -2,7 +2,7 @@ import { AlertTriangle, Banknote, FileText, FlaskConical, Package, PackageCheck,
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { Tab } from "@/components/admin/layout/adminNavConfig";
-import type { ResumenDelTablero } from "@/lib/api/tablero";
+import { listaEnPalabras, mayoristasPorEstado, type ResumenDelTablero } from "@/lib/api/tablero";
 import { contar, pesos } from "@/lib/panel/formatos";
 import { haceCuanto } from "@/lib/panel/periodos";
 import { DIAS_PARA_RECUPERAR_UNA_COMPRA, DIAS_PARA_REVISAR_LA_ENTREGA, type PedidosEnCurso } from "@/lib/panel/ventas";
@@ -19,14 +19,8 @@ interface Pendiente {
   alerta?: boolean;
 }
 
-/** La sincronización corre dos veces por día: pasado este tiempo sin terminar, se perdió más de una corrida. */
+/** La sincronización corre como mínimo a las 9 y a las 18: pasado este tiempo sin terminar, se perdió más de una corrida. */
 const HORAS_SIN_SINCRONIZAR = 26;
-
-/** "Andreani", "Andreani y OCA", "Andreani, OCA y otro transporte". */
-function listaEnPalabras(nombres: readonly string[]): string {
-  if (nombres.length <= 1) return nombres[0] ?? "";
-  return `${nombres.slice(0, -1).join(", ")} y ${nombres[nombres.length - 1]}`;
-}
 
 /** "La más vieja se pagó hace 3 h." Sin fecha no dice nada. */
 function desdeCuando(inicio: string, fecha: string | null, ahora: Date): string {
@@ -133,24 +127,36 @@ function armarPendientes(enCurso: PedidosEnCurso, resumen: ResumenDelTablero | n
   }
 
   const sincronizacion = resumen.sincronizacion;
-  const conFalla = sincronizacion?.mayoristas.filter((m) => m.estado !== "ok").map((m) => m.nombre) ?? [];
+  const { conFalla, sinCredenciales } = mayoristasPorEstado(sincronizacion);
   const horasSinCorrer = sincronizacion?.termino ? (ahora.getTime() - new Date(sincronizacion.termino).getTime()) / 3_600_000 : null;
   if (conFalla.length > 0) {
     pendientes.push({
       clave: "sincronizacion-falla",
       icono: AlertTriangle,
-      titulo: `La última sincronización con ${conFalla.join(" y ")} no terminó bien`,
-      detalle: "Los costos y el stock de ese mayorista pueden estar desactualizados.",
+      titulo: `La última sincronización con ${listaEnPalabras(conFalla)} no terminó bien`,
+      detalle: conFalla.length === 1 ? "Los costos y el stock de ese mayorista pueden estar desactualizados." : "Los costos y el stock de esos mayoristas pueden estar desactualizados.",
       destino: "dolar",
       boton: "Revisar",
       alerta: true,
     });
-  } else if (horasSinCorrer !== null && horasSinCorrer > HORAS_SIN_SINCRONIZAR) {
+  }
+  if (sinCredenciales.length > 0) {
+    pendientes.push({
+      clave: "sincronizacion-sin-credenciales",
+      icono: AlertTriangle,
+      titulo: `Faltan las credenciales de ${listaEnPalabras(sinCredenciales)} en Vercel`,
+      detalle: "Sin ellas no se actualizan sus costos ni su stock. Si no vas a usarlo, apagalo en Dólar y margen.",
+      destino: "dolar",
+      boton: "Revisar",
+      alerta: true,
+    });
+  }
+  if (conFalla.length === 0 && sinCredenciales.length === 0 && horasSinCorrer !== null && horasSinCorrer > HORAS_SIN_SINCRONIZAR) {
     pendientes.push({
       clave: "sincronizacion-vieja",
       icono: AlertTriangle,
       titulo: `Los costos y el stock no se sincronizan ${haceCuanto(sincronizacion?.termino, ahora)}`,
-      detalle: "La sincronización con los mayoristas corre sola dos veces por día.",
+      detalle: "La sincronización con los mayoristas corre sola varias veces por día.",
       destino: "dolar",
       boton: "Revisar",
       alerta: true,

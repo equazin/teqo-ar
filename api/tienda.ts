@@ -21,7 +21,8 @@ import sincronizacion from "./_tienda/sincronizacion.js";
  * Vercel admite 12 funciones por deploy. vercel.json reescribe /api/checkout, /api/legal,
  * /api/orders, /api/pagos y /api/precios a /api/tienda?modulo=... conservando la consulta,
  * así el front, los crons y el aviso de Mercado Pago siguen usando las direcciones de siempre.
- * La sincronización automática (dólar del BNA y ELIT) se llama directo: /api/tienda?modulo=sincronizacion.
+ * La sincronización automática (dólar del BNA y costos y stock de ELIT, New Bytes y AIR) se llama directo:
+ * /api/tienda?modulo=sincronizacion.
  * El seguimiento de los envíos de Andreani, también: /api/tienda?modulo=andreani (crons, panel y avisos de Andreani).
  * Lo que consulta la página de la compra al abrirla y el seguimiento de Entregar: /api/tienda?modulo=seguimiento.
  * Los recordatorios de compras y carritos sin terminar: /api/tienda?modulo=recordatorios (la base, la tienda y el panel).

@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 import { Product } from "@/models/products";
-import { storageUrl, PRODUCTS_BUCKET } from "@/lib/constants";
+import { subirFotoDeProducto } from "@/lib/api/fotosDelPanel";
+import { esErrorDeSinFoto, fotoParaGuardar, mensajeAlPublicar, tieneFoto } from "@/lib/tienda/fotoDelProducto";
 import { X, Upload, Star, Tag, Loader2, RotateCcw } from "lucide-react";
 import { isValidImageMime } from "@/lib/validateImageMime";
 
@@ -123,14 +124,6 @@ export default function ProductEditModal({ product, categories, brands = [], onS
     setPreview(URL.createObjectURL(file));
   }
 
-  async function uploadImage(file: File): Promise<string> {
-    const ext  = file.name.split(".").pop();
-    const path = `${Date.now()}.${ext}`;
-    const { error } = await supabase.storage.from("products").upload(path, file, { upsert: true });
-    if (error) throw error;
-    return storageUrl(PRODUCTS_BUCKET, path);
-  }
-
   async function handleSave() {
     setError("");
     if (!form.name.trim()) { setError("El nombre es obligatorio."); return; }
@@ -148,10 +141,17 @@ export default function ProductEditModal({ product, categories, brands = [], onS
       }
     }
 
+    // La base no deja publicar sin foto (migración 164): mejor avisarlo antes de subir nada.
+    const publicaAhora = form.publicado && product.publicado !== true;
+    if (publicaAhora && !imageFile && !tieneFoto({ image: form.image, images: product.images })) {
+      setError("Para publicarlo en la tienda hace falta una foto. Cargala acá arriba, o guardalo sin publicar.");
+      return;
+    }
+
     setSaving(true);
     let imageUrl = form.image;
     if (imageFile) {
-      try { imageUrl = await uploadImage(imageFile); }
+      try { imageUrl = await subirFotoDeProducto(imageFile); }
       catch (e: unknown) {
         setError(`Error subiendo imagen: ${e instanceof Error ? e.message : "desconocido"}`);
         setSaving(false);
@@ -172,7 +172,7 @@ export default function ProductEditModal({ product, categories, brands = [], onS
       iva_rate:           Number(form.iva_rate) || 21,
       stock:              Number(form.stock) || 0,
       category:           form.category || "General",
-      image:              imageUrl || "/placeholder.png",
+      image:              fotoParaGuardar(imageUrl),
       featured:           form.featured,
       active:             form.active,
       publicado:          form.publicado,
@@ -187,7 +187,7 @@ export default function ProductEditModal({ product, categories, brands = [], onS
       .from("products").update(payload).eq("id", product.id).select().single();
 
     setSaving(false);
-    if (sbErr) { setError(sbErr.message); return; }
+    if (sbErr) { setError(esErrorDeSinFoto(sbErr) ? mensajeAlPublicar(sbErr) : sbErr.message); return; }
     onSave(data as Product);
     onClose();
   }
