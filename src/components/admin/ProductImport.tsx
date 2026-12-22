@@ -9,6 +9,7 @@ import {
   type FilaInterpretada,
   type MarcaDelCsv,
 } from "@/lib/catalogoCsv";
+import { altasQueSePuedenPublicar, guardarAunqueNoSePublique } from "@/lib/tienda/fotoDelProducto";
 
 interface ImportResult { imported: number; errors: string[]; }
 
@@ -158,27 +159,42 @@ export default function ProductImport({ onImport, isDark = true }: { onImport: (
     if (aCrear.length + aActualizar.length === 0) return;
     setImportando(true);
     const errores: string[] = [];
+    // Lo que se importó pero quedó sin publicar por no tener foto (la base no deja publicar sin foto).
+    const sinPublicar: string[] = [];
     let listos = 0;
 
     // Actualizaciones: una por producto, solo con las columnas que trae la fila.
     const cola = [...aActualizar];
     const trabajar = async () => {
       for (let fila = cola.shift(); fila; fila = cola.shift()) {
-        const { error } = await supabase.from("products").update(fila.cambios).eq("id", fila.id as number);
-        if (error) errores.push(`Fila ${fila.fila} (${fila.sku}): ${error.message}`);
-        else listos += 1;
+        const id = fila.id as number;
+        // Si pide publicar un producto sin foto, se guarda el resto de la fila y se avisa.
+        const resultado = await guardarAunqueNoSePublique(fila.cambios, (cambios) => supabase.from("products").update(cambios).eq("id", id));
+        if (resultado.error) errores.push(`Fila ${fila.fila} (${fila.sku}): ${resultado.error.message}`);
+        else if (resultado.guardado) listos += 1;
+        if (resultado.sinPublicar) {
+          sinPublicar.push(
+            resultado.guardado
+              ? `Fila ${fila.fila} (${fila.sku}): se guardaron los demás cambios, pero no se publicó porque no tiene foto.`
+              : `Fila ${fila.fila} (${fila.sku}): no se publicó porque no tiene foto.`,
+          );
+        }
         setProgreso(`Actualizando ${listos} de ${aActualizar.length}...`);
       }
     };
     await Promise.all(Array.from({ length: 6 }, trabajar));
 
     // Altas: agrupadas por columnas y de a 200.
-    const nuevos = aCrear.map((fila) => ({
-      sku: fila.sku,
-      name: fila.cambios.name_custom,
-      name_original: fila.cambios.name_custom,
-      ...fila.cambios,
-    }));
+    // Un alta publicada y sin foto haría que la base rechace toda la tanda: entra sin publicar.
+    const { altas: nuevos, sinFoto } = altasQueSePuedenPublicar(
+      aCrear.map((fila): Record<string, unknown> => ({
+        sku: fila.sku,
+        name: fila.cambios.name_custom,
+        name_original: fila.cambios.name_custom,
+        ...fila.cambios,
+      })),
+    );
+    const altasSinFoto = sinFoto.map((alta) => String(alta.sku));
     for (const grupo of agruparPorColumnas(nuevos)) {
       for (let i = 0; i < grupo.length; i += 200) {
         const tanda = grupo.slice(i, i + 200);
@@ -189,9 +205,17 @@ export default function ProductImport({ onImport, isDark = true }: { onImport: (
       }
     }
 
+    if (altasSinFoto.length > 0) {
+      const uno = altasSinFoto.length === 1;
+      const lista = altasSinFoto.slice(0, 5).join(", ") + (altasSinFoto.length > 5 ? ` y ${altasSinFoto.length - 5} más` : "");
+      sinPublicar.push(
+        `${uno ? "1 producto nuevo quedó" : `${altasSinFoto.length} productos nuevos quedaron`} sin publicar porque no ${uno ? "tiene" : "tienen"} foto: ${lista}.`,
+      );
+    }
+
     setImportando(false);
     setProgreso("");
-    onImport({ imported: listos, errors: errores });
+    onImport({ imported: listos, errors: [...errores, ...sinPublicar] });
     if (errores.length === 0) reset();
   }
 

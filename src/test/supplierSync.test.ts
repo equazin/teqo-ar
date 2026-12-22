@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   choosePreferredSupplier,
   findMatchingCatalogProduct,
+  findProductByExactCode,
+  isReliableProductCode,
   type SupplierCatalogRecord,
 } from "@/lib/api/supplierSync";
 
@@ -287,3 +289,73 @@ describe("supplier sync", () => {
     expect(preferred?.supplier_id).toBe("sup-b");
   });
 });
+
+describe("emparejar solo por código idéntico (AIR)", () => {
+  const catalogo = [
+    // Un producto de ELIT: su external_id es el número interno de ELIT.
+    { id: 1, sku: "90NB0TY1-M00NB0", external_id: "20133", specs: { manufacturer_part_number: "90NB0TY1-M00NB0", elit_brand: "ASUS", ean: "4711387068489" } },
+    { id: 2, sku: "KB-100", external_id: "37312", specs: { manufacturer_part_number: "KB-100", supplier_brand: "Noga" } },
+    { id: 3, sku: "20133", external_id: "9", specs: {} },
+    { id: 4, sku: "TZES231", external_id: "55", active: false, specs: { manufacturer_part_number: "TZE-S231" } },
+    { id: 5, sku: "OTRO", external_id: "56", specs: { manufacturer_part_number: "tze s231", supplier_brand: "Brother" } },
+  ];
+  const articulo = (cambios: Partial<SupplierCatalogRecord>) => ({ name: "", brand: null, ...cambios });
+
+  it("distingue un código que identifica de uno que puede ser casualidad", () => {
+    expect(isReliableProductCode("90NB0TY1-M00NB0")).toBe(true);
+    expect(isReliableProductCode("KB-100")).toBe(true);
+    expect(isReliableProductCode("7798026131718")).toBe(true);
+    expect(isReliableProductCode("910-005471")).toBe(true);
+    // Números cortos: son códigos internos, se repiten entre mayoristas.
+    expect(isReliableProductCode("20133")).toBe(false);
+    expect(isReliableProductCode("1120")).toBe(false);
+    expect(isReliableProductCode("A320")).toBe(false);
+    expect(isReliableProductCode("00000000")).toBe(false);
+    expect(isReliableProductCode("")).toBe(false);
+    expect(isReliableProductCode(null)).toBe(false);
+  });
+
+  it("vincula por número de parte idéntico, sin importar guiones ni mayúsculas", () => {
+    const match = findProductByExactCode(catalogo, articulo({ manufacturerPartNumber: "90nb0ty1 m00nb0", name: "NB ASUS VIVOBOOK 15", brand: "ASUS" }));
+    expect(match?.id).toBe(1);
+  });
+
+  it("vincula por EAN idéntico", () => {
+    const match = findProductByExactCode(catalogo, articulo({ manufacturerPartNumber: "4711387068489", ean: "4711387068489", name: "NB ASUS VIVOBOOK 15" }));
+    expect(match?.id).toBe(1);
+  });
+
+  it("no vincula por el código interno del mayorista, aunque coincida con el de otro", () => {
+    // El artículo 20133 de AIR no es el producto 20133 de ELIT ni el que tiene 20133 de SKU.
+    const registro: SupplierCatalogRecord = {
+      supplierName: "AIR",
+      supplierExternalId: "20133",
+      supplierSku: "20133",
+      canonicalSku: "20133",
+      manufacturerPartNumber: null,
+      name: "20133",
+      costPrice: 19.14,
+      stockAvailable: 4,
+      active: true,
+    };
+    expect(findProductByExactCode(catalogo, registro)).toBeNull();
+    expect(findProductByExactCode(catalogo, { ...registro, manufacturerPartNumber: "20133" })).toBeNull();
+  });
+
+  it("no vincula por nombre parecido ni por un código que se parece", () => {
+    expect(findProductByExactCode(catalogo, articulo({ manufacturerPartNumber: "90NB0TY1-M00NB1", name: "NB ASUS VIVOBOOK 15", brand: "ASUS" }))).toBeNull();
+    expect(findProductByExactCode(catalogo, articulo({ manufacturerPartNumber: null, name: "NB ASUS VIVOBOOK 15 90NB0TY1-M00NB0" }))).toBeNull();
+  });
+
+  it("no vincula si el producto es de otra marca que usa el mismo código", () => {
+    expect(findProductByExactCode(catalogo, articulo({ manufacturerPartNumber: "KB-100", name: "TECLADO GENIUS KB-100 USB", brand: "GENIUS" }))).toBeNull();
+    expect(findProductByExactCode(catalogo, articulo({ manufacturerPartNumber: "KB-100", name: "TECLADO NOGA KB-100 USB", brand: null }))?.id).toBe(2);
+    // Sin marca ni descripción en el artículo no hay con qué contradecir al código.
+    expect(findProductByExactCode(catalogo, { manufacturerPartNumber: "KB-100" })?.id).toBe(2);
+  });
+
+  it("entre dos productos con el mismo código elige el activo", () => {
+    expect(findProductByExactCode(catalogo, articulo({ manufacturerPartNumber: "TZES231", name: "CINTA P/ROTU BROTHER TZES231 12MM" }))?.id).toBe(5);
+  });
+});
+

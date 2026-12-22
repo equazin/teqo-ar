@@ -65,8 +65,33 @@ export interface DolarDelTablero {
 
 export interface SincronizacionDelTablero {
   termino: string | null;
-  /** Estado de cada mayorista en la última corrida: "ok" u otro texto si falló. */
+  /** Estado de cada mayorista en la última corrida: "ok", "apagada", "sin_credenciales" u otro texto si falló. */
   mayoristas: Array<{ nombre: string; estado: string }>;
+}
+
+/** "ELIT", "ELIT y AIR", "ELIT, New Bytes y AIR". */
+export function listaEnPalabras(nombres: readonly string[]): string {
+  if (nombres.length <= 1) return nombres[0] ?? "";
+  return `${nombres.slice(0, -1).join(", ")} y ${nombres[nombres.length - 1]}`;
+}
+
+/**
+ * Cómo salió cada mayorista en la última corrida. Uno apagado a mano no es una falla, y al que le faltan las
+ * credenciales se lo avisa aparte: no es que la consulta haya salido mal, todavía no se puede hacer.
+ */
+export function mayoristasPorEstado(sincronizacion: SincronizacionDelTablero | null): {
+  alDia: string[];
+  conFalla: string[];
+  sinCredenciales: string[];
+  apagados: string[];
+} {
+  const con = (filtro: (estado: string) => boolean) => (sincronizacion?.mayoristas ?? []).filter((m) => filtro(m.estado)).map((m) => m.nombre);
+  return {
+    alDia: con((e) => e === "ok"),
+    conFalla: con((e) => e !== "ok" && e !== "apagada" && e !== "sin_credenciales"),
+    sinCredenciales: con((e) => e === "sin_credenciales"),
+    apagados: con((e) => e === "apagada"),
+  };
 }
 
 export interface ResumenDelTablero {
@@ -98,6 +123,7 @@ const textoONulo = (v: unknown): string | null => (typeof v === "string" && v.tr
 const MAYORISTAS: ReadonlyArray<{ clave: string; nombre: string }> = [
   { clave: "elit", nombre: "ELIT" },
   { clave: "newbytes", nombre: "New Bytes" },
+  { clave: "air", nombre: "AIR" },
 ];
 
 function leerVisitas(crudo: unknown): VisitasDelTablero {

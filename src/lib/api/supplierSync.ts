@@ -38,6 +38,13 @@ export interface SupplierSyncResult {
 export interface SupplierSyncOptions {
   existingProductsMode?: "full" | "price_only";
   createMissingProducts?: boolean;
+  /**
+   * Cómo se busca el producto de un artículo que todavía no está vinculado a este proveedor.
+   * "similar" (por defecto): por códigos, modelo y nombre parecido (findMatchingCatalogProduct).
+   * "exact": solo por número de parte del fabricante o EAN idénticos (findProductByExactCode). Es el que
+   * corresponde cuando el código propio del proveedor es un número corto que puede repetirse en otro.
+   */
+  matching?: "similar" | "exact";
   perRecordTimeoutMs?: number;
   onProgress?: (snapshot: {
     processed: number;
@@ -169,7 +176,7 @@ function normalizeText(value: string | null | undefined): string {
     .replace(/\s+/g, " ");
 }
 
-function readRecordMetadataString(record: SupplierCatalogRecord, key: string): string {
+function readRecordMetadataString(record: Pick<SupplierCatalogRecord, "metadata">, key: string): string {
   const value = record.metadata?.[key];
   return typeof value === "string" ? value : "";
 }
@@ -424,7 +431,7 @@ function getRecordBrandToken(record: SupplierCatalogRecord): string {
   );
 }
 
-function getProductBrandToken(product: CatalogProductRow): string {
+function getProductBrandToken(product: Pick<CatalogProductRow, "specs">): string {
   return normalizeToken(
     readSpecString(product.specs, "elit_brand") ||
     readSpecString(product.specs, "air_group") ||
@@ -757,6 +764,61 @@ export function findMatchingCatalogProduct(
   })[0];
 }
 
+/**
+ * Un código sirve para emparejar si no puede ser casualidad: letras y números de 5 caracteres o más, o solo
+ * números de 8 o más (un EAN). Quedan afuera los códigos internos cortos, que se repiten entre proveedores.
+ */
+export function isReliableProductCode(value: string | number | null | undefined): boolean {
+  const token = normalizeToken(value);
+  if (!token || /^(.)\1+$/.test(token)) return false;
+  return /^\d+$/.test(token) ? token.length >= 8 : token.length >= 5;
+}
+
+/**
+ * El producto del catálogo que es el mismo artículo que `record`, solo por código idéntico: el número de parte
+ * del fabricante o el EAN del artículo contra el número de parte, el SKU o el EAN del producto. No mira el
+ * código interno del proveedor ni compara nombres. Si el producto tiene una marca cargada y esa marca no
+ * aparece en la marca ni en la descripción del artículo, no se toma: dos marcas pueden usar el mismo código.
+ */
+export function findProductByExactCode<T extends Pick<CatalogProductRow, "id" | "sku" | "specs"> & { active?: boolean | null }>(
+  products: T[],
+  record: Pick<SupplierCatalogRecord, "manufacturerPartNumber" | "ean" | "brand" | "name" | "description" | "metadata">
+): T | null {
+  const recordKeys = [
+    record.manufacturerPartNumber,
+    record.ean,
+    readRecordMetadataString(record, "ean"),
+    readRecordMetadataString(record, "gtin"),
+    readRecordMetadataString(record, "upc"),
+  ]
+    .filter(isReliableProductCode)
+    .map((value) => normalizeToken(value));
+  if (recordKeys.length === 0) return null;
+
+  const recordText = normalizeToken(`${record.brand ?? ""} ${record.name ?? ""} ${record.description ?? ""}`);
+  const matches = products.filter((product) => {
+    const productKeys = [
+      product.sku,
+      readSpecString(product.specs, "manufacturer_part_number"),
+      readSpecString(product.specs, "ean"),
+      readSpecString(product.specs, "gtin"),
+      readSpecString(product.specs, "upc"),
+    ]
+      .filter(isReliableProductCode)
+      .map((value) => normalizeToken(value));
+    if (!recordKeys.some((key) => productKeys.includes(key))) return false;
+
+    const productBrand = getProductBrandToken(product);
+    return !(productBrand.length >= 2 && recordText && !recordText.includes(productBrand));
+  });
+
+  if (matches.length === 0) return null;
+  return [...matches].sort((a, b) => {
+    if ((a.active ?? true) !== (b.active ?? true)) return (a.active ?? true) ? -1 : 1;
+    return a.id - b.id;
+  })[0];
+}
+
 export function choosePreferredSupplier(rows: ProductSupplierRow[]): ProductSupplierRow | null {
   if (rows.length === 0) {
     return null;
@@ -804,19 +866,44 @@ async function ensureSupplierByName(name: string): Promise<SupplierRow> {
   return data as SupplierRow;
 }
 
+/**
+ * Todas las filas de una consulta, de a mil: la API corta cada respuesta en 1000 filas, y con medio catálogo
+ * sin leer los artículos que ya existen entrarían como productos nuevos. Si una lectura falla, se corta.
+ */
+async function readAllRows<T>(
+  query: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>
+): Promise<T[]> {
+  const pageSize = 1000;
+  const rows: T[] = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await query(from, from + pageSize - 1);
+    if (error) throw new Error(`No se pudo leer el catálogo: ${error.message}`);
+    const batch = (data ?? []) as T[];
+    rows.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return rows;
+}
+
 async function buildSyncContext(supplier: SupplierRow): Promise<SyncContext> {
-  const [{ data: productsData }, { data: supplierRowsData }] = await Promise.all([
-    supabase
-      .from("products")
-      .select("id, sku, name, name_original, description, external_id, cost_price, stock, stock_reserved, active, category, image, iva_rate, specs"),
-    supabase
-      .from("product_suppliers")
-      .select("id, product_id, supplier_id, cost_price, source_cost_price, source_currency, source_exchange_rate, stock_available, stock_reserved, price_multiplier, lead_time_days, is_preferred, active, external_id")
-      .eq("supplier_id", supplier.id),
+  const [products, supplierRows] = await Promise.all([
+    readAllRows<CatalogProductRow>((from, to) =>
+      supabase
+        .from("products")
+        .select("id, sku, name, name_original, description, external_id, cost_price, stock, stock_reserved, active, category, image, iva_rate, specs")
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    readAllRows<ProductSupplierRow>((from, to) =>
+      supabase
+        .from("product_suppliers")
+        .select("id, product_id, supplier_id, cost_price, source_cost_price, source_currency, source_exchange_rate, stock_available, stock_reserved, price_multiplier, lead_time_days, is_preferred, active, external_id")
+        .eq("supplier_id", supplier.id)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
   ]);
 
-  const products = (productsData ?? []) as CatalogProductRow[];
-  const supplierRows = (supplierRowsData ?? []) as ProductSupplierRow[];
   const productById = new Map(products.map((product) => [product.id, product]));
   const supplierRowByExternalId = new Map<string, ProductSupplierRow>();
   const supplierRowByProductId = new Map<number, ProductSupplierRow>();
@@ -1108,6 +1195,7 @@ export async function syncSupplierCatalogRecords(
   let skipped = 0;
   const existingMode = options.existingProductsMode ?? "full";
   const createMissingProducts = options.createMissingProducts ?? true;
+  const findProduct = options.matching === "exact" ? findProductByExactCode : findMatchingCatalogProduct;
   const perRecordTimeoutMs = options.perRecordTimeoutMs ?? 20000;
   let processed = 0;
   let totalWork = records.length;
@@ -1142,7 +1230,7 @@ export async function syncSupplierCatalogRecords(
 
         let product = record.forceCreate
           ? (canReuseLinkedProduct ? linkedProduct : null)
-          : (linkedProduct ?? findMatchingCatalogProduct(context.products, record));
+          : (linkedProduct ?? findProduct(context.products, record));
 
         // Un producto que ya tiene la oferta de OTRO artículo de este mismo proveedor no es este
         // artículo, aunque el nombre o el modelo se parezcan (ELIT: la RTX 5070 "O12G" pisaba a la

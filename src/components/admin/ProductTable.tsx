@@ -6,6 +6,7 @@ import { supabase } from "@/lib/supabase";
 import { backend, hasBackendUrl } from "@/lib/api/backend";
 import { toggleSetValue } from "@/lib/toggleSet";
 import { Product } from "@/models/products";
+import { esFotoReal, mensajeAlPublicar, nombresParaAviso, tieneFoto } from "@/lib/tienda/fotoDelProducto";
 import ProductEditModal from "./ProductEditModal";
 import {
   Search, ArrowUpDown, ArrowUp, ArrowDown,
@@ -26,7 +27,7 @@ interface Props {
 
 type SortField = "name" | "cost_price" | "stock" | "category";
 type SortDir   = "asc" | "desc";
-type Filter    = "all" | "active" | "inactive" | "low_stock" | "featured" | "publicados" | "sin_publicar";
+type Filter    = "all" | "active" | "inactive" | "low_stock" | "featured" | "publicados" | "sin_publicar" | "sin_foto";
 type DuplicateGroupType = "sku" | "name" | "similar";
 const POS_FILTER_VALUE = "__pos__";
 
@@ -333,6 +334,7 @@ export default function ProductTable({
         if (filterStatus === "featured"  && !p.featured)                   return false;
         if (filterStatus === "publicados"   && p.publicado !== true)        return false;
         if (filterStatus === "sin_publicar" && p.publicado === true)        return false;
+        if (filterStatus === "sin_foto"     && tieneFoto(p))                return false;
         return true;
       })
       .sort((a, b) => {
@@ -454,9 +456,10 @@ export default function ProductTable({
   }
 
   async function togglePublicado(p: Product) {
+    // La base no deja publicar un producto sin foto (migración 164): el aviso explica por qué.
     const { error } = await supabase.from("products").update({ publicado: !p.publicado }).eq("id", p.id);
     if (error) {
-      window.alert(`No se pudo cambiar la publicación: ${error.message}`);
+      window.alert(mensajeAlPublicar(error));
       return;
     }
     onRefresh();
@@ -507,12 +510,29 @@ export default function ProductTable({
   }
 
   async function bulkSetPublicado(publicado: boolean) {
-    const { error } = await supabase.from("products").update({ publicado }).in("id", Array.from(selected));
-    if (error) {
-      window.alert(`No se pudo cambiar la publicación: ${error.message}`);
-      return;
+    const elegidos = products.filter((p) => selected.has(p.id));
+    // Al publicar, los que no tienen foto quedan afuera y se avisa cuáles son: si fueran todos juntos, la base
+    // rechazaría el cambio entero por uno solo. Los que ya están publicados no se tocan.
+    const sinFoto = publicado ? elegidos.filter((p) => p.publicado !== true && !tieneFoto(p)) : [];
+    const afuera = new Set(sinFoto.map((p) => p.id));
+    const ids = Array.from(selected).filter((id) => !afuera.has(id));
+    if (ids.length > 0) {
+      const { error } = await supabase.from("products").update({ publicado }).in("id", ids);
+      if (error) {
+        window.alert(mensajeAlPublicar(error));
+        return;
+      }
     }
-    setSelected(new Set());
+    if (sinFoto.length > 0) {
+      const publicados = ids.length === 0 ? "No se publicó ninguno." : ids.length === 1 ? "El otro quedó publicado." : `Los otros ${ids.length} quedaron publicados.`;
+      window.alert(
+        `${sinFoto.length === 1 ? "Un producto no se publicó porque no tiene foto" : `${sinFoto.length} productos no se publicaron porque no tienen foto`}:\n` +
+          `${nombresParaAviso(sinFoto.map((p) => p.name_custom?.trim() || p.name))}\n\n` +
+          `${publicados} Cargales una foto desde Editar producto y volvé a publicarlos. Los encontrás con el filtro "Sin foto".`
+      );
+    }
+    // Quedan marcados los que faltan, para seguir con ellos.
+    setSelected(afuera);
     onRefresh();
     setBulkOpen(false);
   }
@@ -617,6 +637,7 @@ export default function ProductTable({
           <option value="featured">Destacados</option>
           <option value="publicados">En la tienda</option>
           <option value="sin_publicar">Sin publicar</option>
+          <option value="sin_foto">Sin foto</option>
         </select>
 
         <div className="ml-auto flex items-center gap-2">
@@ -774,8 +795,15 @@ export default function ProductTable({
 
                     {/* Thumb */}
                     <td className="px-3 py-3">
-                      <img src={p.image || "/placeholder.png"} alt=""
-                        className="h-9 w-9 object-contain rounded-lg bg-[#151515] p-0.5" />
+                      {tieneFoto(p) ? (
+                        <img src={(Array.isArray(p.images) ? p.images.find(esFotoReal) : undefined) ?? p.image} alt="" loading="lazy"
+                          className="h-9 w-9 object-contain rounded-lg bg-[#151515] p-0.5" />
+                      ) : (
+                        <span title="Sin foto: no se puede publicar hasta cargarle una"
+                          className="flex h-9 w-9 items-center justify-center rounded-lg border border-dashed border-yellow-500/50 text-center text-[9px] font-semibold leading-[1.05] text-yellow-500">
+                          Sin foto
+                        </span>
+                      )}
                     </td>
 
                     {/* Name */}

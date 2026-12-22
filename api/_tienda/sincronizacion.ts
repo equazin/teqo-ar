@@ -1,5 +1,18 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 
+import {
+  cambiosDeAir,
+  claveDeCodigo,
+  DEPOSITOS_DE_AIR,
+  depositosValidos,
+  formaDeMetadatos,
+  HORAS_SIN_NOTICIAS,
+  monedaDeAir,
+  type DepositoDeAir,
+  type FilaDeAir,
+  type FormaDeMetadatos,
+} from "../_shared/airReglas.js";
+import { cotizacionDeAir, ErrorDeAir, hayCredencialesDeAir, metadatosDeAir, stockYPrecioDeAir, type MotivoDeAir } from "../_shared/airServidor.js";
 import { huellaDelCatalogo, pedirDespliegueDespues } from "../_shared/despliegue.js";
 import { consultarDolarBna, type TipoDeDolar } from "../_shared/dolarBna.js";
 import { camposDeElit, hayCredencialesDeElit, productoPorId, productosCambiadosDesde, type ProductoElit } from "../_shared/elitServidor.js";
@@ -9,8 +22,8 @@ import { getRoleFromRequest } from "../_shared/roles.js";
 import { getSupabaseAdmin, getSupabaseClient } from "../_shared/supabaseServer.js";
 
 /**
- * Sincronización automática de la tienda: trae el dólar del BNA, los costos y el stock de ELIT y de New Bytes de
- * los productos vinculados, y recalcula los precios.
+ * Sincronización automática de la tienda: trae el dólar del BNA, los costos y el stock de ELIT, de New Bytes y de
+ * AIR de los productos vinculados, y recalcula los precios.
  * El cron de Vercel la corre todos los días a las 9 y a las 18 (hora de Argentina) y, de lunes a viernes, también
  * cada hora entre las 10 y las 17, que es cuando los mayoristas mueven stock: así es menos probable vender algo
  * que ya no tienen. En el plan gratuito de Vercel cada tarea corre una sola vez por día y arranca en algún momento
@@ -18,7 +31,12 @@ import { getSupabaseAdmin, getSupabaseClient } from "../_shared/supabaseServer.j
  * Cada corrida tarda unos segundos; si un mayorista empieza a rechazar consultas, sale como error en el estado.
  *   GET/POST ?recurso=correr          admin o el cron (CRON_SECRET): corre la sincronización
  *   GET      ?recurso=estado          admin: configuración y resultado de la última corrida
- *   PATCH    ?recurso=configuracion   admin: {dolar: {activo, tipo}, elit: {activa}, newbytes: {activa}}
+ *   PATCH    ?recurso=configuracion   admin: {dolar: {activo, tipo}, elit: {activa}, newbytes: {activa},
+ *                                              air: {activa, depositos}}
+ *
+ * AIR: se pide stock y precio solo de los códigos vinculados (q=syp_list), empezando por los que hace más que no
+ * se actualizan. AIR rechaza la misma consulta repetida dentro de los 5 minutos: si pasa (por ejemplo, con dos
+ * "Sincronizar ahora" seguidos) se conserva el resultado anterior y se avisa, no se anota como falla.
  */
 
 export const config = { maxDuration: 60 };
@@ -39,6 +57,8 @@ interface ConfiguracionAutomatica {
   dolar: { activo: boolean; tipo: TipoDeDolar };
   elit: { activa: boolean };
   newbytes: { activa: boolean };
+  /** depositos: los depósitos de AIR cuyo stock disponible cuenta para vender (ver api/_shared/airReglas.ts). */
+  air: { activa: boolean; depositos: DepositoDeAir[] };
 }
 
 interface ResultadoDelDolar {
@@ -56,6 +76,24 @@ interface ResultadoDeMayorista {
   revisados: number;
   productos_cambiados: number;
   no_encontrados: number;
+  /** Productos que el mayorista devolvió pero no se pudieron leer (AIR: precio en pesos sin cotización). */
+  omitidos?: number;
+  /** Una aclaración que no es una falla (AIR: se conservó el resultado anterior por la espera de 5 minutos). */
+  nota?: string;
+  error?: string;
+}
+
+/**
+ * La consulta de metadatos de AIR (q=get_meta) no está documentada. Cada tanto se prueba con un código y se
+ * guarda solo la forma de la respuesta, para saber si AIR publica fotos o fichas de sus productos.
+ * con_datos: respondió con campos. sin_datos: respondió vacío o con un error para ese código. error: no se
+ * pudo consultar (credenciales, cuenta o red).
+ */
+interface PruebaDeMetadatos extends FormaDeMetadatos {
+  probado_en: string;
+  estado: "con_datos" | "sin_datos" | "error";
+  /** true si se probó con un producto vinculado; false si fue con el código de ejemplo de la documentación. */
+  con_codigo_vinculado: boolean;
   error?: string;
 }
 
@@ -66,6 +104,9 @@ interface Corrida {
   dolar: ResultadoDelDolar;
   elit: ResultadoDeMayorista;
   newbytes: ResultadoDeMayorista;
+  /** Las corridas anteriores al alta de AIR no lo traen. */
+  air?: ResultadoDeMayorista;
+  air_metadatos?: PruebaDeMetadatos;
   recalculados: number | null;
   error_recalculo?: string;
   /** Descripciones de New Bytes que se completaron en esta corrida. */
@@ -131,7 +172,7 @@ async function leerFilas(): Promise<Record<string, unknown>> {
   const { data, error } = await getSupabaseAdmin()
     .from("tienda_configuracion")
     .select("clave, valor")
-    .in("clave", ["dolar_automatico", "sincronizacion_elit", "sincronizacion_newbytes", "sincronizacion_ultima"]);
+    .in("clave", ["dolar_automatico", "sincronizacion_elit", "sincronizacion_newbytes", "sincronizacion_air", "sincronizacion_ultima"]);
   if (error) throw new Error(`No se pudo leer la configuración: ${error.message}`);
   const valores: Record<string, unknown> = {};
   for (const fila of (data ?? []) as Array<{ clave: string; valor: unknown }>) valores[fila.clave] = fila.valor;
@@ -142,10 +183,12 @@ function configuracionDe(valores: Record<string, unknown>): ConfiguracionAutomat
   const dolar = (valores.dolar_automatico ?? {}) as { activo?: unknown; tipo?: unknown };
   const elit = (valores.sincronizacion_elit ?? {}) as { activa?: unknown };
   const newbytes = (valores.sincronizacion_newbytes ?? {}) as { activa?: unknown };
+  const air = (valores.sincronizacion_air ?? {}) as { activa?: unknown; depositos?: unknown };
   return {
     dolar: { activo: dolar.activo !== false, tipo: dolar.tipo === "divisa" ? "divisa" : "billete" },
     elit: { activa: elit.activa !== false },
     newbytes: { activa: newbytes.activa !== false },
+    air: { activa: air.activa !== false, depositos: depositosValidos(air.depositos) },
   };
 }
 
@@ -167,6 +210,7 @@ function estadoPublico(valores: Record<string, unknown>) {
     ultima: ultimaDe(valores),
     credenciales_elit: hayCredencialesDeElit(),
     credenciales_newbytes: hayCredencialesDeNewBytes(),
+    credenciales_air: hayCredencialesDeAir(),
   };
 }
 
@@ -175,7 +219,12 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
   const { admin, userId } = await esAdmin(req);
   if (!admin) return fail(res, "Solo para administradores", 403);
 
-  const cuerpo = (req.body ?? {}) as { dolar?: { activo?: unknown; tipo?: unknown }; elit?: { activa?: unknown }; newbytes?: { activa?: unknown } };
+  const cuerpo = (req.body ?? {}) as {
+    dolar?: { activo?: unknown; tipo?: unknown };
+    elit?: { activa?: unknown };
+    newbytes?: { activa?: unknown };
+    air?: { activa?: unknown; depositos?: unknown };
+  };
   const actual = configuracionDe(await leerFilas());
   const cambios: Array<{ clave: string; valor: unknown }> = [];
   if (cuerpo.dolar) {
@@ -192,15 +241,31 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
     const activa = typeof cuerpo.newbytes.activa === "boolean" ? cuerpo.newbytes.activa : actual.newbytes.activa;
     cambios.push({ clave: "sincronizacion_newbytes", valor: { activa } });
   }
+  if (cuerpo.air) {
+    const activa = typeof cuerpo.air.activa === "boolean" ? cuerpo.air.activa : actual.air.activa;
+    let depositos = actual.air.depositos;
+    if (cuerpo.air.depositos !== undefined) {
+      const conocidos = new Set<string>(DEPOSITOS_DE_AIR.map((d) => d.clave));
+      const pedidos = Array.isArray(cuerpo.air.depositos) ? cuerpo.air.depositos : [];
+      if (pedidos.length === 0 || pedidos.some((d) => typeof d !== "string" || !conocidos.has(d))) {
+        return fail(res, "Elegí al menos un depósito de AIR: Rosario, Lugano, Córdoba o Mendoza.");
+      }
+      depositos = depositosValidos(pedidos);
+    }
+    cambios.push({ clave: "sincronizacion_air", valor: { activa, depositos } });
+  }
   if (cambios.length === 0) return fail(res, "No hay nada para cambiar.");
 
   const supabase = getSupabaseAdmin();
   for (const cambio of cambios) {
-    const { error } = await supabase
-      .from("tienda_configuracion")
-      .update({ valor: cambio.valor, actualizado_en: new Date().toISOString(), actualizado_por: userId })
-      .eq("clave", cambio.clave);
+    const fila = { valor: cambio.valor, actualizado_en: new Date().toISOString(), actualizado_por: userId };
+    const { data, error } = await supabase.from("tienda_configuracion").update(fila).eq("clave", cambio.clave).select("clave");
     if (error) throw new Error(`No se pudo guardar la configuración: ${error.message}`);
+    // Si la fila todavía no existe (una clave nueva antes de su migración), se crea: sin esto el cambio se perdería callado.
+    if ((data ?? []).length === 0) {
+      const { error: errorAlCrear } = await supabase.from("tienda_configuracion").insert({ clave: cambio.clave, ...fila });
+      if (errorAlCrear) throw new Error(`No se pudo guardar la configuración: ${errorAlCrear.message}`);
+    }
   }
   return ok(res, estadoPublico(await leerFilas()));
 }
@@ -216,10 +281,13 @@ async function correr(req: VercelRequest, res: VercelResponse) {
   const config = configuracionDe(valores);
   const anterior = ultimaDe(valores);
 
-  const [dolar, { resultado: elit, completa }, newbytes] = await Promise.all([
+  const [dolar, { resultado: elit, completa }, newbytes, { resultado: air, metadatos: metadatosDeAirNuevos }] = await Promise.all([
     config.dolar.activo ? actualizarDolar(config.dolar.tipo) : Promise.resolve<ResultadoDelDolar>({ estado: "apagado" }),
     config.elit.activa ? sincronizarElit(anterior, inicio + TIEMPO_PARA_CONSULTAR_MS) : Promise.resolve({ resultado: elitVacia("apagada"), completa: false }),
     config.newbytes.activa ? sincronizarNewBytes() : Promise.resolve(elitVacia("apagada")),
+    config.air.activa
+      ? sincronizarAir(config.air.depositos, anterior, inicio + TIEMPO_PARA_CONSULTAR_MS)
+      : Promise.resolve<{ resultado: ResultadoDeMayorista; metadatos?: PruebaDeMetadatos }>({ resultado: elitVacia("apagada") }),
   ]);
 
   let recalculados: number | null = null;
@@ -247,6 +315,9 @@ async function correr(req: VercelRequest, res: VercelResponse) {
     dolar,
     elit,
     newbytes,
+    air,
+    // La prueba de metadatos no se repite en cada corrida: se conserva la última.
+    ...(metadatosDeAirNuevos ?? anterior?.air_metadatos ? { air_metadatos: metadatosDeAirNuevos ?? anterior?.air_metadatos } : {}),
     recalculados,
     ...(errorRecalculo ? { error_recalculo: errorRecalculo } : {}),
     ...(descripcionesNuevas ? { descripciones: descripcionesNuevas } : {}),
@@ -410,12 +481,20 @@ async function filasDelProveedor(nombreNormalizado: string): Promise<FilaDeProve
   const normalizar = (texto: string) => texto.toLowerCase().replace(/\s+/g, "");
   const proveedor = ((proveedores ?? []) as Array<{ id: string; name: string }>).find((p) => normalizar(p.name) === nombreNormalizado);
   if (!proveedor) return [];
-  const { data, error } = await supabase
-    .from("product_suppliers")
-    .select("id, product_id, supplier_id, external_id, cost_price, stock_available, active, last_synced_at")
-    .eq("supplier_id", proveedor.id);
-  if (error) throw new Error(error.message);
-  return (data ?? []) as FilaDeProveedor[];
+  // De a mil: la API corta cada respuesta en 1000 filas y el resto quedaría sin actualizar.
+  const filas: FilaDeProveedor[] = [];
+  for (let desde = 0; ; desde += 1000) {
+    const { data, error } = await supabase
+      .from("product_suppliers")
+      .select("id, product_id, supplier_id, external_id, cost_price, stock_available, active, last_synced_at")
+      .eq("supplier_id", proveedor.id)
+      .order("id", { ascending: true })
+      .range(desde, desde + 999);
+    if (error) throw new Error(error.message);
+    filas.push(...((data ?? []) as FilaDeProveedor[]));
+    if (!data || data.length < 1000) break;
+  }
+  return filas;
 }
 
 /**
@@ -473,6 +552,115 @@ async function sincronizarNewBytes(): Promise<ResultadoDeMayorista> {
   } catch (e: unknown) {
     console.error("[sincronizacion] New Bytes:", mensaje(e));
     return elitVacia("error", mensaje(e));
+  }
+}
+
+// ── AIR ───────────────────────────────────────────────────────────────────────
+/** El código de ejemplo de la documentación pública de AIR, para probar los metadatos cuando no hay nada vinculado. */
+const CODIGO_DE_EJEMPLO_DE_AIR = "214402";
+const UN_DIA_MS = 24 * 60 * 60_000;
+
+/**
+ * Prueba la consulta de metadatos de AIR con un código y devuelve la forma de la respuesta, o undefined si no
+ * toca probar: con datos alcanza una vez cada 30 días, sin datos una vez por día, y después de un error de
+ * conexión o de credenciales en cada corrida (así se ve enseguida cuando se arreglan).
+ */
+async function probarMetadatosDeAir(anterior: Corrida | null, codigos: string[], hasta: number): Promise<{ prueba: PruebaDeMetadatos; motivo?: MotivoDeAir } | undefined> {
+  const previa = anterior?.air_metadatos;
+  if (previa && previa.estado !== "error" && !(codigos.length > 0 && !previa.con_codigo_vinculado)) {
+    const hace = Date.now() - Date.parse(previa.probado_en);
+    if (Number.isFinite(hace) && hace < (previa.estado === "con_datos" ? 30 : 1) * UN_DIA_MS) return undefined;
+  }
+  const espera = Math.min(10_000, hasta - Date.now() - 2_000);
+  if (espera < 4_000) return undefined;
+  const base = { probado_en: new Date().toISOString(), con_codigo_vinculado: codigos.length > 0 };
+  const sinForma: FormaDeMetadatos = { tipo: "vacio", campos: [], imagenes: 0, servidores: [], textos: [] };
+  try {
+    const forma = formaDeMetadatos(await metadatosDeAir(codigos[0] ?? CODIGO_DE_EJEMPLO_DE_AIR, espera));
+    return { prueba: { ...base, estado: forma.campos.length > 0 || forma.imagenes > 0 ? "con_datos" : "sin_datos", ...forma } };
+  } catch (e: unknown) {
+    const motivo: MotivoDeAir = e instanceof ErrorDeAir ? e.motivo : "red";
+    // La espera de 5 minutos no dice nada sobre los metadatos: se prueba en otra corrida.
+    if (motivo === "espera") return undefined;
+    // "respuesta" es AIR contestando un error para ese código: la consulta funciona, no hay datos.
+    return { prueba: { ...base, estado: motivo === "respuesta" ? "sin_datos" : "error", ...sinForma, error: mensaje(e) }, motivo };
+  }
+}
+
+/**
+ * AIR: stock y precio de los productos vinculados, por lista de códigos. Qué se escribe en cada fila lo decide
+ * cambiosDeAir (api/_shared/airReglas.ts): el que AIR ya no devuelve queda sin stock y conserva el último costo;
+ * el que viene en pesos sin cotización, o del que AIR no contestó nada confiable, no se toca.
+ */
+async function sincronizarAir(depositos: DepositoDeAir[], anterior: Corrida | null, hasta: number): Promise<{ resultado: ResultadoDeMayorista; metadatos?: PruebaDeMetadatos }> {
+  if (!hayCredencialesDeAir()) return { resultado: elitVacia("sin_credenciales", "Faltan AIR_API_USER y AIR_API_PASS en Vercel.") };
+  let vinculadas: FilaDeAir[] = [];
+  try {
+    // Las que hace más que no se actualizan van primero: si no alcanza el tiempo, la próxima corrida sigue.
+    vinculadas = (await filasDelProveedor("air"))
+      .filter((f) => f.external_id && claveDeCodigo(f.external_id))
+      .map((f) => ({ ...f, cost_price: f.cost_price === null ? null : Number(f.cost_price) }))
+      .sort((a, b) => (a.last_synced_at ?? "").localeCompare(b.last_synced_at ?? ""));
+
+    if (vinculadas.length === 0) {
+      // Nada que actualizar todavía. La prueba de metadatos sirve además para saber si AIR acepta las credenciales.
+      const probado = await probarMetadatosDeAir(anterior, [], hasta);
+      // Un usuario mal cargado o una cuenta inactiva se avisan ya; un corte de red sin nada vinculado no es una falla.
+      if (probado && (probado.motivo === "credenciales" || probado.motivo === "cuenta")) {
+        return { resultado: elitVacia("error", probado.prueba.error), metadatos: probado.prueba };
+      }
+      return { resultado: elitVacia("ok"), metadatos: probado?.prueba };
+    }
+
+    const lectura = await stockYPrecioDeAir(vinculadas.map((f) => String(f.external_id).trim()), hasta);
+    const hayEnPesos = [...lectura.articulos.values()].some((a) => monedaDeAir(a.moneda) === "ARS");
+    const cotizacion = lectura.cotizacion ?? (hayEnPesos ? await cotizacionDeAir() : null);
+
+    const cambios = cambiosDeAir(vinculadas, lectura, { cotizacion, depositos, ahora: new Date() });
+
+    const supabase = getSupabaseAdmin();
+    // Dos tandas aparte: un upsert con columnas distintas por fila pondría en nulo las que faltan.
+    for (const tanda of [cambios.encontradas, cambios.sinStock]) {
+      for (let i = 0; i < tanda.length; i += 200) {
+        const { error } = await supabase.from("product_suppliers").upsert(tanda.slice(i, i + 200), { onConflict: "id" });
+        if (error) throw new Error(`No se pudieron guardar las filas de AIR: ${error.message}`);
+      }
+    }
+    if (cambios.cambiados.length > 0) {
+      const { error } = await supabase.rpc("reconciliar_costos_y_stock", { p_ids: cambios.cambiados });
+      if (error) throw new Error(`No se pudieron pasar costo y stock a los productos: ${error.message}`);
+    }
+
+    const notas: string[] = [];
+    const pendientes = cambios.sinNoticias - cambios.vencidos;
+    if (cambios.vencidos > 0) {
+      notas.push(`${cambios.vencidos} ${cambios.vencidos === 1 ? "producto quedó" : "productos quedaron"} sin stock: AIR no los informa hace más de ${HORAS_SIN_NOTICIAS} horas`);
+    }
+    if (pendientes > 0) notas.push(`AIR no contestó por ${pendientes} ${pendientes === 1 ? "producto" : "productos"} con stock: no se ${pendientes === 1 ? "tocó" : "tocaron"}`);
+    if (lectura.corte === "espera") notas.push("AIR pidió esperar 5 minutos entre consultas: el resto sigue en la próxima corrida");
+    else if (lectura.corte) notas.push("AIR dejó de responder antes de terminar");
+    const resultado: ResultadoDeMayorista = {
+      estado: lectura.completo && pendientes === 0 ? "ok" : "parcial",
+      vinculados: vinculadas.length,
+      revisados: cambios.encontradas.length + cambios.noEncontrados + cambios.omitidos,
+      productos_cambiados: cambios.cambiados.length,
+      no_encontrados: cambios.noEncontrados,
+      ...(cambios.omitidos > 0 ? { omitidos: cambios.omitidos } : {}),
+      ...(notas.length > 0 ? { nota: `${notas.join(". ")}.` } : {}),
+    };
+    const conRespuesta = vinculadas.map((f) => String(f.external_id).trim()).filter((codigo) => lectura.articulos.has(claveDeCodigo(codigo)));
+    const probado = conRespuesta.length > 0 ? await probarMetadatosDeAir(anterior, conRespuesta, hasta) : undefined;
+    return { resultado, metadatos: probado?.prueba };
+  } catch (e: unknown) {
+    if (e instanceof ErrorDeAir && e.motivo === "espera") {
+      // La misma consulta dentro de los 5 minutos: no es una falla. Vale lo que se leyó en la corrida anterior.
+      const previo = anterior?.air;
+      const nota = "AIR no acepta la misma consulta dos veces en 5 minutos: se conserva el resultado de la corrida anterior.";
+      if (previo && (previo.estado === "ok" || previo.estado === "parcial")) return { resultado: { ...previo, nota } };
+      return { resultado: { ...elitVacia("parcial"), vinculados: vinculadas.length, nota: "AIR pidió esperar 5 minutos entre consultas: sigue en la próxima corrida." } };
+    }
+    console.error("[sincronizacion] AIR:", mensaje(e));
+    return { resultado: elitVacia("error", mensaje(e)) };
   }
 }
 

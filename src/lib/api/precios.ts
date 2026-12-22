@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import type { DepositoDeAir } from "@/lib/suppliers/air/reglas";
 
 export interface CotizacionDelDolar {
   id: number;
@@ -49,13 +50,16 @@ export const guardarConfiguracionDePrecios = (cambios: Partial<Record<FilaDeConf
   llamarPrecios<EstadoDelDolar>("configuracion", { method: "PATCH", body: cambios });
 export const recalcularPrecios = () => llamarPrecios<{ recalculados: number; en: string }>("recalcular", { method: "POST" });
 
-// ── Sincronización automática (dólar del BNA y ELIT) ─────────────────────────
+// ── Sincronización automática (dólar del BNA, ELIT, New Bytes y AIR) ──────────
+// Estos tipos son los de la respuesta de api/_tienda/sincronizacion.ts: si cambian allá, cambian acá.
 export type TipoDeDolar = "billete" | "divisa";
 
 export interface ConfiguracionAutomatica {
   dolar: { activo: boolean; tipo: TipoDeDolar };
   elit: { activa: boolean };
   newbytes: { activa: boolean };
+  /** depositos: los depósitos de AIR cuyo stock disponible cuenta para vender. */
+  air: { activa: boolean; depositos: DepositoDeAir[] };
 }
 
 export interface ResultadoDeMayorista {
@@ -64,6 +68,23 @@ export interface ResultadoDeMayorista {
   revisados: number;
   productos_cambiados: number;
   no_encontrados: number;
+  /** Productos que el mayorista devolvió pero no se pudieron leer (AIR: precio en pesos sin cotización). */
+  omitidos?: number;
+  /** Una aclaración que no es una falla (AIR: se conservó el resultado anterior por la espera de 5 minutos). */
+  nota?: string;
+  error?: string;
+}
+
+/** La forma de la consulta de metadatos de AIR, que no está documentada: qué campos trae y si hay fotos. */
+export interface PruebaDeMetadatosDeAir {
+  probado_en: string;
+  estado: "con_datos" | "sin_datos" | "error";
+  con_codigo_vinculado: boolean;
+  tipo: "objeto" | "lista" | "texto" | "vacio";
+  campos: string[];
+  imagenes: number;
+  servidores: string[];
+  textos: string[];
   error?: string;
 }
 
@@ -75,6 +96,9 @@ export interface CorridaDeSincronizacion {
   elit: ResultadoDeMayorista;
   /** Las corridas anteriores al alta de New Bytes no lo traen. */
   newbytes?: ResultadoDeMayorista;
+  /** Las corridas anteriores al alta de AIR no lo traen. */
+  air?: ResultadoDeMayorista;
+  air_metadatos?: PruebaDeMetadatosDeAir;
   recalculados: number | null;
   error_recalculo?: string;
 }
@@ -84,6 +108,7 @@ export interface EstadoDeSincronizacion {
   ultima: CorridaDeSincronizacion | null;
   credenciales_elit: boolean;
   credenciales_newbytes: boolean;
+  credenciales_air: boolean;
 }
 
 async function llamarSincronizacion<T>(recurso: string, init: { method?: "GET" | "POST" | "PATCH"; body?: unknown } = {}): Promise<T> {
@@ -102,6 +127,7 @@ export const guardarSincronizacion = (cambios: {
   dolar?: Partial<ConfiguracionAutomatica["dolar"]>;
   elit?: Partial<ConfiguracionAutomatica["elit"]>;
   newbytes?: Partial<ConfiguracionAutomatica["newbytes"]>;
+  air?: Partial<ConfiguracionAutomatica["air"]>;
 }) =>
   llamarSincronizacion<EstadoDeSincronizacion>("configuracion", { method: "PATCH", body: cambios });
 export const sincronizarAhora = () => llamarSincronizacion<CorridaDeSincronizacion>("correr", { method: "POST" });
