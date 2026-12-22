@@ -10,6 +10,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/lib/supabase";
 import { cargarPedido, editarPedido, leerConfiguracionDePagos, leerPedidoParaEditar, type ConfiguracionDePagos, type PedidoParaCargar } from "@/lib/api/pagos";
+import { descargarPdfDelPedido } from "@/lib/panel/pdfDelPedido";
 import { PROVINCIAS, cotizarEnvioADestino, formaDe, textoDeDemora, type OpcionDeEnvio } from "@/lib/tienda/envios";
 
 const formatoPesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 });
@@ -90,7 +91,7 @@ export function CargarPedido({
   const [avisar, setAvisar] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [cargado, setCargado] = useState<{ numero: string; enlace: string; mail: boolean } | null>(null);
+  const [cargado, setCargado] = useState<{ id: number; numero: string; enlace: string; mail: boolean } | null>(null);
   const [editado, setEditado] = useState<{ numero: string; total: number; pagos_cancelados: number } | null>(null);
   const [leyendo, setLeyendo] = useState(false);
   const [numero, setNumero] = useState<string | null>(null);
@@ -356,9 +357,18 @@ export function CargarPedido({
             <p className="font-bold">Pedido {cargado.numero} cargado.</p>
             <p>Mandale este enlace al comprador: ahí ve su compra y los datos para transferir, o paga con Mercado Pago.</p>
             <Input readOnly value={cargado.enlace} onFocus={(e) => e.currentTarget.select()} />
-            <Button type="button" variant="outline" onClick={copiarEnlace}>
-              Copiar el enlace
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" onClick={copiarEnlace}>
+                Copiar el enlace
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void descargarPdfDelPedido(cargado.id).catch((e: unknown) => toast.error(e instanceof Error ? e.message : "No se pudo armar el PDF."))}
+              >
+                Descargar PDF
+              </Button>
+            </div>
             <p className="text-muted-foreground">
               {cargado.mail ? "El mail de compra recibida está saliendo al comprador." : "No se le mandó ningún mail al comprador."}
             </p>

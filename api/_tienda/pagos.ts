@@ -49,6 +49,8 @@ import {
  *                         avisar_al_comprador?}
  *                                               admin: carga un pedido de la tienda para un comprador sin cuenta (solo
  *                                               email); nace pendiente de pago, como uno del checkout
+ *   GET   ?recurso=comprobante&order_id         panel: lo que lleva el PDF del pedido (productos, totales, comprador,
+ *                                               envío y, si se paga por transferencia, la cuenta y el plazo)
  *   GET   ?recurso=pedido&order_id              admin: lo que hace falta para editar un pedido pendiente de pago
  *   POST  ?recurso=editar {order_id, items, servicios?, comprador, envio, envio_a_mano?, medio_pago, descuento?, notas?}
  *                                               admin: edita un pedido pendiente de pago; recalcula como el checkout,
@@ -204,6 +206,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await cargarPedido(req, res);
       case "pedido":
         return await pedidoParaEditar(req, res);
+      case "comprobante":
+        return await comprobante(req, res);
       case "editar":
         return await editarPedidoPendiente(req, res);
       case "nb-preparar":
@@ -357,6 +361,69 @@ async function editarPedidoPendiente(req: VercelRequest, res: VercelResponse) {
     console.error("[pagos:editar]", mensaje);
     return fail(res, mensaje, 409);
   }
+}
+
+// ── El PDF del pedido ───────────────────────────────────────────────────────
+// Lo arma el panel (src/lib/panel/pdfDelPedido.ts) con estos datos, para mandárselo al comprador. Sin costos ni márgenes:
+// solo lo que el comprador ya ve en la página de su compra.
+async function comprobante(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== "GET") return methodNotAllowed(res, ["GET"]);
+  const { panel } = await quienPide(req);
+  if (!panel) return fail(res, "Solo para el panel", 403);
+  const orderId = Number(req.query.order_id);
+  if (!Number.isInteger(orderId)) return fail(res, "Falta el pedido.");
+  const supabase = getSupabaseAdmin();
+  const [{ data: crudo, error }, { data: lineas, error: errorLineas }] = await Promise.all([
+    supabase
+      .from("orders")
+      .select("id, order_number, status, origen, payment_method, created_at, comprador_nombre, comprador_email, comprador_telefono, comprador_documento, direccion_envio, envio_detalle, shipping_cost, subtotal, discount_amount, total, token_acceso")
+      .eq("id", orderId)
+      .maybeSingle(),
+    supabase.from("order_items").select("name, quantity, precio_final, servicio_id").eq("order_id", orderId).order("id"),
+  ]);
+  if (error || errorLineas) throw new Error((error ?? errorLineas)?.message);
+  const p = crudo as Record<string, unknown> | null;
+  if (!p || p.origen !== "tienda") return fail(res, "No existe esa compra de la tienda.", 404);
+  const porTransferencia = p.payment_method === "transferencia";
+  const pendiente = p.status === "pendiente_pago";
+  const [valores, venceEn] = await Promise.all([
+    porTransferencia ? leerConfiguracion(["transferencia"]) : Promise.resolve({} as Record<string, unknown>),
+    pendiente ? venceEnDe({ payment_method: p.payment_method as string | null, created_at: String(p.created_at) }) : Promise.resolve(null),
+  ]);
+  const cuenta = (valores.transferencia ?? null) as Partial<ConfiguracionDeTransferencia> | null;
+  let base = "";
+  try {
+    base = sitio();
+  } catch {
+    base = "";
+  }
+  const detalle = (p.envio_detalle ?? {}) as Record<string, unknown>;
+  return ok(res, {
+    numero: p.order_number,
+    fecha: p.created_at,
+    estado: p.status,
+    medio_pago: p.payment_method,
+    comprador: { nombre: p.comprador_nombre, email: p.comprador_email, telefono: p.comprador_telefono, documento: p.comprador_documento },
+    direccion: p.direccion_envio,
+    envio: {
+      costo: Number(p.shipping_cost ?? 0),
+      transporte: (detalle.transporte as string | null | undefined) ?? null,
+      sucursal: (detalle.sucursal as string | null | undefined) ?? null,
+    },
+    lineas: ((lineas ?? []) as Array<{ name: string; quantity: number; precio_final: number | null }>).map((l) => ({
+      nombre: l.name,
+      cantidad: Number(l.quantity),
+      precio: Number(l.precio_final ?? 0) * Number(l.quantity),
+    })),
+    subtotal: Number(p.subtotal ?? 0),
+    descuento: Number(p.discount_amount ?? 0),
+    total: Number(p.total ?? 0),
+    cuenta: porTransferencia && cuenta
+      ? { titular: cuenta.titular ?? null, cuit: cuenta.cuit ?? null, banco: cuenta.banco ?? null, cbu: cuenta.cbu ?? null, alias: cuenta.alias ?? null }
+      : null,
+    vence_en: venceEn ? venceEn.toISOString() : null,
+    enlace: pendiente && base ? `${base}/compra/${p.id}?t=${String(p.token_acceso)}` : null,
+  });
 }
 
 // ── Medios activos ──────────────────────────────────────────────────────────

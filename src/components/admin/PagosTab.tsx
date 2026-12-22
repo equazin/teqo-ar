@@ -11,6 +11,7 @@ import { DespachoDirecto } from "./DespachoDirecto";
 import { EnviosZipnova } from "./EnviosZipnova";
 import { FacturasTienda } from "./FacturasTienda";
 import { useAuth } from "@/context/AuthContext";
+import { descargarPdfDelPedido } from "@/lib/panel/pdfDelPedido";
 
 const formatoPesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 });
 const formatoFecha = new Intl.DateTimeFormat("es-AR", { dateStyle: "short", timeStyle: "short" });
@@ -52,6 +53,7 @@ export function PagosTab() {
   const [reintegro, setReintegro] = useState<{ pago: PagoDelPanel; monto: string; motivo: string } | null>(null);
   const [cargarAbierto, setCargarAbierto] = useState(false);
   const [editarId, setEditarId] = useState<number | null>(null);
+  const [bajando, setBajando] = useState<number | null>(null);
 
   async function recargar() {
     const datos = await listarPagos();
@@ -192,8 +194,22 @@ export function PagosTab() {
 
                   {pedido.notes && <p className="text-sm text-muted-foreground">{pedido.notes}</p>}
 
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={bajando === pedido.id}
+                      onClick={() => {
+                        setBajando(pedido.id);
+                        descargarPdfDelPedido(pedido.id)
+                          .catch((e: unknown) => toast.error(e instanceof Error ? e.message : "No se pudo armar el PDF."))
+                          .finally(() => setBajando(null));
+                      }}
+                    >
+                      {bajando === pedido.id ? "Armando el PDF" : "Descargar PDF"}
+                    </Button>
                   {isAdmin && (
-                    <div className="flex flex-wrap gap-2">
+                    <>
                       {pedido.payment_method === "transferencia" && (pedido.status === "pendiente_pago" || pedido.status === "vencido") && (
                         <Button size="sm" disabled={ocupado} onClick={() => accion(pedido, () => validarTransferencia(pedido.id), "Transferencia confirmada: el pedido quedó pagado")}>
                           Confirmar transferencia
@@ -219,8 +235,9 @@ export function PagosTab() {
                           Reintegrar
                         </Button>
                       )}
-                    </div>
+                    </>
                   )}
+                  </div>
 
                   {reintegro && reintegro.pago.order_id === pedido.id && (
                     <form
