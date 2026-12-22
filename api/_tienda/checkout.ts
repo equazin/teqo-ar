@@ -317,7 +317,8 @@ async function calcularPedido(
   }
 
   // Servicios (armado, sistema y drivers...): precio final con IVA por medio de pago, cargado en el panel.
-  // No reservan stock ni suman peso; los "solo con PC" piden una PC completa en el mismo pedido.
+  // No reservan stock ni suman peso; en la tienda, los "solo con PC" piden una PC completa en el mismo pedido. Desde el
+  // panel se cargan igual (por ejemplo, una PC con piezas que trae el cliente): lo decide el administrador.
   const serviciosPedidos = [...new Set(pedido.servicios ?? [])];
   if (serviciosPedidos.length > 0) {
     const { data: serviciosCrudos, error: errorServicios } = await supabase
@@ -329,7 +330,7 @@ async function calcularPedido(
     if (servicios.length !== serviciosPedidos.length || servicios.some((s) => !s.activo)) {
       throw new Error("Un servicio del carrito ya no está disponible. Sacalo para seguir.");
     }
-    const pcCompleta = servicios.some((s) => s.solo_con_pc) ? await carritoConPcCompleta(supabase, ids) : true;
+    const pcCompleta = panel || !servicios.some((s) => s.solo_con_pc) ? true : await carritoConPcCompleta(supabase, ids);
     for (const s of servicios) {
       if (s.solo_con_pc && !pcCompleta) throw new Error(`"${s.nombre}" se ofrece solo con una PC completa en el carrito.`);
       // Sin precio propio en cuotas, Mobbex u Openpay, el servicio vale lo mismo que con Mercado Pago en 1 pago (como en

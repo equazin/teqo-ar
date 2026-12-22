@@ -6,6 +6,7 @@ const llamadas: { rpc: Array<{ nombre: string; args: Record<string, unknown> }>;
 let productos: Array<Record<string, unknown>> = [];
 let pedidoGuardado: Record<string, unknown> | null = null;
 let lineasGuardadas: Array<Record<string, unknown>> = [];
+const armado = { id: "11111111-1111-4111-8111-111111111111", nombre: "Armado y prueba", precios: { transferencia: 24990 }, solo_con_pc: true, activo: true, iva_rate: 21 };
 
 function consulta(tabla: string) {
   const resultado = () => {
@@ -15,6 +16,8 @@ function consulta(tabla: string) {
     if (tabla === "product_suppliers") return { data: [], error: null };
     if (tabla === "orders") return { data: pedidoGuardado, error: null };
     if (tabla === "order_items") return { data: lineasGuardadas, error: null };
+    if (tabla === "servicios_tienda") return { data: [armado], error: null };
+    if (tabla === "tienda_productos") return { data: [{ id: 3016, categoria_slug: "procesadores" }], error: null };
     return { data: null, error: null };
   };
   const cadena: Record<string, unknown> = {};
@@ -112,6 +115,17 @@ describe("pedido cargado desde el panel", () => {
     productos = [{ ...productos[0], stock: 0, publicado: true }];
     await expect(crearPedido(base, null)).rejects.toThrow("stock suficiente");
     expect(llamadas.rpc.map((c) => c.nombre)).not.toContain("tienda_crear_pedido_panel");
+  });
+
+  it("el panel suma el armado aunque el pedido no tenga una PC completa", async () => {
+    await crearPedido({ ...base, servicios: [armado.id] }, null, { envioAMano: 0, descuento: 0, avisarAlComprador: false });
+    const args = llamadas.rpc.find((c) => c.nombre === "tienda_crear_pedido_panel")?.args ?? {};
+    expect(args.p_subtotal).toBe(386080 + 24990);
+  });
+
+  it("la tienda pública sigue pidiendo la PC completa para el armado", async () => {
+    productos = [{ ...productos[0], publicado: true }];
+    await expect(crearPedido({ ...base, servicios: [armado.id] }, null)).rejects.toThrow("solo con una PC completa");
   });
 
   it("si se pide, sale el mail de compra recibida", async () => {

@@ -463,7 +463,7 @@ export function CargarPedido({
                       </div>
                     );
                   })}
-                  <p className="text-xs text-muted-foreground">El armado y el sistema van solo con una PC completa en el pedido.</p>
+                  <p className="text-xs text-muted-foreground">Desde acá se cargan aunque el pedido no tenga una PC completa. En la tienda siguen pidiendo la PC completa.</p>
                 </div>
               )}
             </section>
