@@ -3,6 +3,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { sitioPublico } from "../_shared/avisos.js";
 import { codificarDireccionDeImagen } from "../_shared/direccionDeImagen.js";
 import { fail, methodNotAllowed } from "../_shared/http.js";
+import { esFecha } from "../_shared/preventa.js";
 import { getSupabaseAdmin } from "../_shared/supabaseServer.js";
 import { ETIQUETA_DE_ENVIO_GRATIS } from "./envios.js";
 
@@ -64,6 +65,9 @@ interface ProductoDelFeed {
   categoria_slug: string | null;
   marca: string | null;
   hay_stock: boolean | null;
+  /** Sin stock, pero se vende en preventa y se despacha desde preventa_fecha (migración 170). */
+  preventa?: boolean | null;
+  preventa_fecha?: string | null;
   precio_final_ars: number | string | null;
   precio_lista_ars: number | string | null;
   oferta: boolean | null;
@@ -229,6 +233,18 @@ function bloqueDeDetalle(fila: FilaDeLaFicha): string {
 }
 
 /** El producto como un <item>, o nulo si le falta algo que Google exige (foto, precio, dirección). */
+/**
+ * La disponibilidad para Google: en preventa va "preorder" con el día desde el que se despacha (medianoche de la
+ * Argentina), que Google exige para ese valor.
+ */
+export function disponibilidadDe(p: Pick<ProductoDelFeed, "hay_stock" | "preventa" | "preventa_fecha">): string[] {
+  if (p.hay_stock) return [etiqueta("availability", "in_stock")];
+  if (p.preventa === true && esFecha(p.preventa_fecha)) {
+    return [etiqueta("availability", "preorder"), etiqueta("availability_date", `${p.preventa_fecha}T00:00-0300`)];
+  }
+  return [etiqueta("availability", "out_of_stock")];
+}
+
 function itemDe(p: ProductoDelFeed, datos: DatosDelFeed): string | null {
   const slug = p.slug ?? "";
   const segmento = p.categoria_slug ?? SEGMENTO_SIN_CATEGORIA;
@@ -266,7 +282,7 @@ function itemDe(p: ProductoDelFeed, datos: DatosDelFeed): string | null {
     etiqueta("link", `${datos.sitio}/${segmento}/${slug}`),
     etiqueta("image_link", fotos[0]),
     ...fotos.slice(1, 1 + FOTOS_ADICIONALES).map((foto) => etiqueta("additional_image_link", foto)),
-    etiqueta("availability", p.hay_stock ? "in_stock" : "out_of_stock"),
+    ...disponibilidadDe(p),
     etiqueta("price", importe(enOferta ? lista : precio)),
     ...(enOferta ? [etiqueta("sale_price", importe(precio))] : []),
     etiqueta("condition", "new"),
@@ -344,7 +360,7 @@ async function leerProductos(): Promise<ProductoDelFeed[]> {
   for (let desde = 0; desde < MAXIMO_DE_PRODUCTOS; desde += POR_PAGINA) {
     const { data, error } = await supabase
       .from("tienda_productos")
-      .select("id, slug, nombre, descripcion, descripcion_corta, imagenes, imagen, categoria_id, categoria_slug, marca, hay_stock, precio_final_ars, precio_lista_ars, oferta, sku, tags, peso_kg, ficha")
+      .select("id, slug, nombre, descripcion, descripcion_corta, imagenes, imagen, categoria_id, categoria_slug, marca, hay_stock, preventa, preventa_fecha, precio_final_ars, precio_lista_ars, oferta, sku, tags, peso_kg, ficha")
       .order("id")
       .range(desde, desde + POR_PAGINA - 1);
     if (error) throw new Error(`No se pudieron leer los productos: ${error.message}`);

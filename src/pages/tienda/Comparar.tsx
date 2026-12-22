@@ -7,7 +7,7 @@ import { MigasDePan } from "@/components/tienda/MigasDePan";
 import { TablaComparativa } from "@/components/tienda/TablaComparativa";
 import { EstadoDeStock, agregarYAvisar } from "@/components/tienda/TarjetaProducto";
 import { PreciosDelProducto } from "@/components/tienda/Precio";
-import { imagenPrincipal, listarProductosPorIds, rutaDelProducto, type ProductoPublico } from "@/lib/tienda/catalogo";
+import { imagenPrincipal, listarProductosPorIds, rutaDelProducto, seVende, type ProductoPublico } from "@/lib/tienda/catalogo";
 import { quitarDeComparacion, useComparador, vaciarComparacion } from "@/lib/tienda/comparador";
 import { usarSeo } from "@/lib/tienda/seo";
 
@@ -95,7 +95,7 @@ export default function Comparar() {
                     <EstadoDeStock producto={p} />
                     <button
                       type="button"
-                      disabled={!p.hay_stock || p.precio_final_ars === null}
+                      disabled={!seVende(p) || p.precio_final_ars === null}
                       onClick={() => agregarYAvisar(p)}
                       className="mt-auto h-10 rounded-xl bg-primary text-sm font-bold text-primary-foreground hover:bg-primary/90 disabled:bg-secondary disabled:text-muted-foreground"
                     >

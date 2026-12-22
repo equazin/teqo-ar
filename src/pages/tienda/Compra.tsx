@@ -10,6 +10,7 @@ import { reponerEnElCarrito } from "@/lib/tienda/carrito";
 import { formatearPesos } from "@/lib/tienda/dinero";
 import { crearPreferencia, datosDeTransferencia, type DatosDeTransferencia } from "@/lib/tienda/pagos";
 import { obtenerPedido, type PedidoPublico } from "@/lib/tienda/pedidos";
+import { esFecha, fechaLarga } from "@/lib/tienda/preventa";
 import { medirCompra } from "@/lib/tienda/medicion";
 import { CUOTAS_SIN_INTERES, esCobroEnLinea, proveedorEnLinea } from "@/lib/tienda/precios";
 import { usarSeo } from "@/lib/tienda/seo";
@@ -118,7 +119,8 @@ function PagarPorTransferencia({ pedido, token }: { pedido: PedidoPublico; token
         </dl>
       )}
       <p className="text-sm text-muted-foreground">
-        Poné el número {pedido.numero} como referencia. Cuando se acredite te avisamos por email y empezamos a preparar el pedido.
+        Poné el número {pedido.numero} como referencia. Cuando se acredite te avisamos por email
+        {esFecha(pedido.preventa_fecha) ? `: es una compra en preventa y se despacha desde el ${fechaLarga(pedido.preventa_fecha)}.` : " y empezamos a preparar el pedido."}
         {/* La hora termina en "p. m.": sin el punto final propio, para que no queden dos seguidos. */}
         {datos?.vence_en ? ` Tenés tiempo hasta el ${formatoFechaHora.format(new Date(datos.vence_en)).replace(/\.$/, "")}.` : ""}
       </p>

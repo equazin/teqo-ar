@@ -312,7 +312,8 @@ async function calcularPedido(
     const leida = preventaDe.get(p.id);
     const preventa = leida ? { ...leida, disponible: leida.disponible + Math.min(propio, Math.max(reservado - p.stock, 0)) } : null;
     const linea = evaluarLinea(cantidad, p.stock, reservado - propio, preventa);
-    if (linea.ok) {
+    // ("quedan" in linea, y no linea.ok: la app se compila sin el modo estricto y ahí no distingue por un booleano.)
+    if (!("quedan" in linea)) {
       if (linea.preventa) fechasDePreventa.push(linea.preventa);
     } else {
       // Desde el panel se vende igual (Nico le compra al mayorista al entrar el pedido): queda anotado para avisarle.

@@ -45,25 +45,48 @@ export function pedirDespliegueDespues(motivo: string): void {
 }
 
 /**
- * Un resumen corto de lo que las páginas escritas declaran de cada producto publicado: el precio y si hay stock.
+ * Un resumen corto de lo que las páginas escritas declaran de cada producto publicado: el precio, si hay stock y,
+ * solo en los que la tienen, la preventa con su fecha o el ingreso próximo (un catálogo sin preventas da la misma
+ * huella que antes de que existieran).
  * Si cambia de una vez a la otra, alguna página quedó vieja, venga el cambio de donde venga (el dólar, un costo,
  * el stock del mayorista, una venta o una edición en el panel). Null si no se pudo leer el catálogo.
  */
+/** Lo que un producto aporta a la huella. */
+export function parteDeLaHuella(fila: {
+  id: number;
+  precio_final_ars: number | string | null;
+  hay_stock: boolean | null;
+  preventa?: boolean | null;
+  preventa_fecha?: string | null;
+  en_camino?: boolean | null;
+}): string {
+  const base = `${fila.id}:${fila.precio_final_ars ?? ""}:${fila.hay_stock ? 1 : 0}`;
+  if (fila.preventa) return `${base}:p${fila.preventa_fecha ?? ""}`;
+  return fila.en_camino ? `${base}:c` : base;
+}
+
 export async function huellaDelCatalogo(): Promise<string | null> {
   const supabase = getSupabaseAdmin();
   const partes: string[] = [];
   for (let desde = 0; ; desde += FILAS_POR_PEDIDO) {
     const { data, error } = await supabase
       .from("tienda_productos")
-      .select("id, precio_final_ars, hay_stock")
+      .select("id, precio_final_ars, hay_stock, preventa, preventa_fecha, en_camino")
       .order("id", { ascending: true })
       .range(desde, desde + FILAS_POR_PEDIDO - 1);
     if (error) {
       console.error("[despliegue] No se pudo leer el catálogo para comparar:", error.message);
       return null;
     }
-    const filas = (data ?? []) as Array<{ id: number; precio_final_ars: number | string | null; hay_stock: boolean | null }>;
-    for (const fila of filas) partes.push(`${fila.id}:${fila.precio_final_ars ?? ""}:${fila.hay_stock ? 1 : 0}`);
+    const filas = (data ?? []) as Array<{
+      id: number;
+      precio_final_ars: number | string | null;
+      hay_stock: boolean | null;
+      preventa: boolean | null;
+      preventa_fecha: string | null;
+      en_camino: boolean | null;
+    }>;
+    for (const fila of filas) partes.push(parteDeLaHuella(fila));
     if (filas.length < FILAS_POR_PEDIDO) break;
   }
   return createHash("sha256").update(partes.join(",")).digest("hex");

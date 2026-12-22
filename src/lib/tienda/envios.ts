@@ -150,13 +150,14 @@ export interface ResumenDelEnvio {
  * Cómo contar el envío en la ficha y en el carrito, antes de que el comprador cargue su dirección. No promete lo
  * que no se sabe: si el costo depende del destino dice "A calcular", nunca un importe ni un plazo.
  */
-export function resumenDelEnvio(cotizacion: CotizacionDeEnvio | null): ResumenDelEnvio {
+export function resumenDelEnvio(cotizacion: CotizacionDeEnvio | null, enPreventa = false): ResumenDelEnvio {
   if (!cotizacion) return { costo: "Cotizando", plazo: "Consultando el envío", costoFirme: false, igualEnTodoElPais: false };
   if (!cotizacion.disponible) return { costo: "A calcular", plazo: "Depende de tu dirección", costoFirme: false, igualEnTodoElPais: false };
   const demora = textoDeDemora(cotizacion);
   return {
     costo: cotizacion.gratis ? "Sin cargo" : formatearPesos(cotizacion.precio ?? 0),
-    plazo: demora ? `${demora} desde que se acredita el pago` : "El plazo depende de tu dirección",
+    // En preventa el plazo del transporte corre desde el despacho, no desde el pago.
+    plazo: demora ? `${demora} ${enPreventa ? "desde el despacho" : "desde que se acredita el pago"}` : "El plazo depende de tu dirección",
     costoFirme: true,
     igualEnTodoElPais: demora !== "",
   };

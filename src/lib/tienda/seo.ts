@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
-import { imagenesDe, rutaDelProducto, type ProductoPublico } from "@/lib/tienda/catalogo";
+import { imagenesDe, preventaDe, rutaDelProducto, type ProductoPublico } from "@/lib/tienda/catalogo";
 import type { OpinionesDelProducto } from "@/lib/tienda/opiniones";
 
 const NOMBRE = "Teqo";
@@ -141,7 +141,10 @@ export function datosDelProducto(p: ProductoPublico, calificacion?: Calificacion
             url: direccion,
             priceCurrency: "ARS",
             price: Number(p.precio_final_ars),
-            availability: p.hay_stock ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+            // En preventa: se puede comprar y Google muestra desde cuándo se entrega.
+            ...(preventaDe(p)
+              ? { availability: "https://schema.org/PreOrder", availabilityStarts: preventaDe(p) }
+              : { availability: p.hay_stock ? "https://schema.org/InStock" : "https://schema.org/OutOfStock" }),
             itemCondition: "https://schema.org/NewCondition",
             seller: { "@type": "Organization", "@id": `${SITIO}/#organization`, name: NOMBRE, url: SITIO },
           },

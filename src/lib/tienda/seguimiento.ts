@@ -1,4 +1,5 @@
 import { textoDeDemora } from "@/lib/tienda/envios";
+import { esFecha, fechaLarga } from "@/lib/tienda/preventa";
 import type { MovimientoDelEnvio, PedidoPublico, TransporteConSeguimiento } from "@/lib/tienda/pedidos";
 
 /**
@@ -206,13 +207,19 @@ export function armarSeguimiento(pedido: PedidoPublico, ahora: Date = new Date()
   });
 
   const demora = textoDeDemora({ demora_dias_min: pedido.envio_demora_dias_min, demora_dias_max: pedido.envio_demora_dias_max });
-  const conDemora = (texto: string) => (demora ? `${texto} ${demora} desde que se acreditó el pago.` : texto);
+  // En una preventa el plazo del transporte corre desde el despacho, no desde el pago.
+  const preventa = esFecha(pedido.preventa_fecha) ? pedido.preventa_fecha : null;
+  const conDemora = (texto: string) => (demora ? `${texto} ${demora} ${preventa ? "desde el despacho" : "desde que se acreditó el pago"}.` : texto);
 
   let titulo: string;
   let detalle: string;
   if (pedido.estado === "pagado") {
     titulo = "Recibimos tu pago";
-    detalle = conDemora("Ahora preparamos tu compra. Cuando la despachemos, vas a ver acá el número de seguimiento.");
+    detalle = conDemora(
+      preventa
+        ? `Tu compra es una preventa: se despacha desde el ${fechaLarga(preventa)}. Cuando la despachemos, vas a ver acá el número de seguimiento.`
+        : "Ahora preparamos tu compra. Cuando la despachemos, vas a ver acá el número de seguimiento.",
+    );
   } else if (pedido.estado === "preparando") {
     titulo = "Estamos preparando tu compra";
     detalle = conDemora("Cuando la despachemos, vas a ver acá el número de seguimiento.");

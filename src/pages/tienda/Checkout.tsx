@@ -22,7 +22,8 @@ import { vaciarCarrito } from "@/lib/tienda/carrito";
 import { formatearPesos } from "@/lib/tienda/dinero";
 import { OpcionesDeEnvio } from "@/components/tienda/OpcionesDeEnvio";
 import { PROVINCIAS, cotizarEnvioADestino, formaDe, textoDeDemora, type OpcionDeEnvio } from "@/lib/tienda/envios";
-import { MEDIOS_DE_PAGO, crearPedido, type MedioDePago, type MedioDisponible } from "@/lib/tienda/pedidos";
+import { MEDIOS_DE_PAGO, PreventaSinAceptar, crearPedido, type MedioDePago, type MedioDisponible } from "@/lib/tienda/pedidos";
+import { fechaDelPedido, fechaLarga } from "@/lib/tienda/preventa";
 import { crearPreferencia, listarMedios } from "@/lib/tienda/pagos";
 import { CUOTAS_SIN_INTERES, MEDIO_CON_CUOTAS, esCobroEnLinea, precioConMedio, proveedorEnLinea, valorDeLaCuota } from "@/lib/tienda/precios";
 import { guardarRecordatorio, olvidarRecordatorio, recordatorioDisponible } from "@/lib/tienda/recordatorio";
@@ -112,7 +113,8 @@ export default function Checkout() {
   const { pathname, search } = useLocation();
   const { user } = useAuth();
   const [parametros] = useSearchParams();
-  const { lineas, subtotal, subtotalPorMedio, serviciosElegidos, itemsDeEnvio, claveDeEnvio, cargando, todoLeido, listoParaComprar } = useCarritoDetallado();
+  const { lineas, subtotal, subtotalPorMedio, serviciosElegidos, itemsDeEnvio, claveDeEnvio, cargando, todoLeido, listoParaComprar, preventaFecha: preventaDelCarrito } =
+    useCarritoDetallado();
   // Al salir a Mercado Pago la dirección de la pestaña queda en la de la compra. Si el comprador vuelve atrás, el
   // navegador puede restaurar esta pantalla tal como quedó (el checkout, ya sin carrito): se recarga para que
   // muestre la compra, con su botón para pagar.
@@ -137,6 +139,13 @@ export default function Checkout() {
   const [enviando, setEnviando] = useState(false);
   const [abriendoElPago, setAbriendoElPago] = useState(false);
   const [errorDelServidor, setErrorDelServidor] = useState<string | null>(null);
+  // Preventa: la fecha de despacho que conoce el navegador y, si al confirmar el servidor dijo otra, esa. La compra se
+  // crea solo con esa fecha aceptada; si cambia después de aceptar, hay que volver a aceptarla.
+  const [preventaDelServidor, setPreventaDelServidor] = useState<string | null>(null);
+  const preventaFecha = fechaDelPedido([preventaDelCarrito, preventaDelServidor]);
+  const [preventaAceptada, setPreventaAceptada] = useState<string | null>(null);
+  const aceptoLaPreventa = preventaFecha !== null && preventaAceptada === preventaFecha;
+  const [faltaAceptarLaPreventa, setFaltaAceptarLaPreventa] = useState(false);
   const [medios, setMedios] = useState<MedioDisponible[]>(MEDIOS_DE_PAGO);
   // Con la sesión abierta: datos guardados, cupones activos y la opción de guardar lo de esta compra.
   const [misDatos, setMisDatos] = useState<MisDatos | null>(null);
@@ -302,7 +311,9 @@ export default function Checkout() {
     evento.preventDefault();
     const nuevosErrores = { ...validar(f), ...(faltaSucursal ? { sucursal_id: "Elegí la sucursal donde retirás." } : {}) };
     setErrores(nuevosErrores);
-    if (Object.keys(nuevosErrores).length > 0 || !listoParaComprar || !elegida || cotizando) return;
+    const sinAceptar = preventaFecha !== null && !aceptoLaPreventa;
+    setFaltaAceptarLaPreventa(sinAceptar);
+    if (Object.keys(nuevosErrores).length > 0 || sinAceptar || !listoParaComprar || !elegida || cotizando) return;
     setEnviando(true);
     setErrorDelServidor(null);
     // Con la compra ya creada la página se va (al pago o a la compra): el botón no se vuelve a habilitar.
@@ -326,6 +337,7 @@ export default function Checkout() {
         medio_pago: f.medio_pago,
         cupon: f.cupon.trim() || undefined,
         notas: f.notas.trim() || undefined,
+        preventa_aceptada: preventaFecha ?? undefined,
       });
       // Guardar los datos en la cuenta es una comodidad: corre mientras se abre el pago y no frena la compra.
       let datosGuardados: Promise<unknown> = Promise.resolve();
@@ -371,6 +383,12 @@ export default function Checkout() {
         vaciarCarrito();
         window.location.replace(`/compra/${creado.id}?t=${creado.token}`);
         return;
+      }
+      // El servidor encontró una preventa que acá no se había aceptado (el último con stock se vendió recién, o la
+      // fecha cambió): no creó nada. Se muestra su fecha y se pide aceptarla.
+      if (e instanceof PreventaSinAceptar) {
+        setPreventaDelServidor(e.fecha);
+        setPreventaAceptada(null);
       }
       const mensaje = e instanceof Error ? e.message : "No se pudo crear el pedido.";
       setErrorDelServidor(mensaje);
@@ -523,6 +541,7 @@ export default function Checkout() {
                   sucursalId={f.sucursal_id}
                   onElegirSucursal={(id) => cambiar("sucursal_id", id)}
                   errorDeSucursal={errores.sucursal_id}
+                  enPreventa={preventaFecha !== null}
                 />
               )}
             </div>
@@ -610,7 +629,11 @@ export default function Checkout() {
               <span className="text-muted-foreground">{elegida?.transporte ? `Envío con ${elegida.transporte}` : "Envío"}</span>
               <span className="shrink-0 tabular-nums">{cotizando ? "Cotizando" : !elegida ? "A calcular" : elegida.gratis ? "Sin cargo" : formatearPesos(elegida.precio)}</span>
             </div>
-            {elegida && textoDeDemora(elegida) && <p className="text-xs text-muted-foreground">{textoDeDemora(elegida)} desde que se acredita el pago.</p>}
+            {elegida && textoDeDemora(elegida) && (
+              <p className="text-xs text-muted-foreground">
+                {textoDeDemora(elegida)} {preventaFecha ? "desde el despacho" : "desde que se acredita el pago"}.
+              </p>
+            )}
             <div className="flex justify-between border-t border-border pt-3 text-base font-bold">
               <span>Total</span>
               <span className="tabular-nums">{formatearPesos(total)}</span>
@@ -621,6 +644,32 @@ export default function Checkout() {
                 <input type="checkbox" checked={guardarEnLaCuenta} onChange={(e) => setGuardarEnLaCuenta(e.target.checked)} className="mt-1" />
                 <span>Guardar mis datos y esta dirección en mi cuenta para la próxima compra</span>
               </label>
+            )}
+            {preventaFecha && (
+              <div className="space-y-2 rounded-xl border border-foreground bg-secondary p-3 text-sm">
+                <p>
+                  <strong className="font-bold">Compra en preventa.</strong> Tu pedido lleva productos que todavía no tienen stock: se despacha completo desde el{" "}
+                  {fechaLarga(preventaFecha)}.
+                </p>
+                <label className="flex items-start gap-2 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={aceptoLaPreventa}
+                    onChange={(e) => {
+                      setPreventaAceptada(e.target.checked ? preventaFecha : null);
+                      setFaltaAceptarLaPreventa(false);
+                    }}
+                    aria-invalid={faltaAceptarLaPreventa || undefined}
+                    className="mt-1"
+                  />
+                  <span>Acepto que mi pedido se despacha desde el {fechaLarga(preventaFecha)}</span>
+                </label>
+                {faltaAceptarLaPreventa && (
+                  <p role="alert" className="text-danger">
+                    Marcá la casilla para confirmar la compra en preventa.
+                  </p>
+                )}
+              </div>
             )}
             {errorDelServidor && <p className="rounded-xl bg-error-fondo p-3 text-sm text-danger">{errorDelServidor}</p>}
             <Button type="submit" size="lg" className="w-full" disabled={enviando || cotizando || !listoParaComprar || !elegida}>

@@ -9,6 +9,7 @@ import { imagenPrincipal, rutaDelProducto, type ProductoPublico } from "@/lib/ti
 import { useCarritoDetallado } from "@/lib/tienda/carritoDetallado";
 import { formatearPesos } from "@/lib/tienda/dinero";
 import { cotizarEnvio, resumenDelEnvio, type CotizacionDeEnvio } from "@/lib/tienda/envios";
+import { fechaLarga } from "@/lib/tienda/preventa";
 import { CUOTAS_SIN_INTERES, MEDIO_CON_CUOTAS, medioEnFrase, preciosDe, valorDeLaCuota } from "@/lib/tienda/precios";
 import { useEsCelular } from "@/lib/tienda/pantalla";
 import { complementosDe } from "@/lib/tienda/sugerencias";
@@ -54,7 +55,7 @@ function Sugerido({ producto, enElCarrito }: { producto: ProductoPublico; enElCa
 
 /** Lo de adentro del panel: se arma recién al abrirlo, así el carrito y el envío no se leen en cada página. */
 function Contenido({ aviso }: { aviso: AvisoDelCarrito }) {
-  const { lineas, unidades, subtotal, medios, subtotalPorMedio, itemsDeEnvio, claveDeEnvio, cargando, listoParaComprar } = useCarritoDetallado();
+  const { lineas, unidades, subtotal, medios, subtotalPorMedio, itemsDeEnvio, claveDeEnvio, cargando, listoParaComprar, preventaFecha } = useCarritoDetallado();
   const [envio, setEnvio] = useState<CotizacionDeEnvio | null>(null);
   const [sugeridos, setSugeridos] = useState<ProductoPublico[] | null>(null);
   const { producto, cantidad } = aviso;
@@ -99,7 +100,7 @@ function Contenido({ aviso }: { aviso: AvisoDelCarrito }) {
   const principal = medios[0];
   const subtotalPrincipal = principal ? (subtotalPorMedio[principal.id] ?? subtotal) : subtotal;
   const subtotalEnCuotas = subtotalPorMedio[MEDIO_CON_CUOTAS];
-  const resumen = resumenDelEnvio(envio);
+  const resumen = resumenDelEnvio(envio, preventaFecha !== null);
   // El total suma el envío solo si su costo ya se sabe; si depende del destino, se muestra el subtotal y se dice.
   const costoEnvio = envio?.disponible && resumen.costoFirme ? (envio.precio ?? 0) : null;
   const conEnvio = costoEnvio !== null;
@@ -139,6 +140,7 @@ function Contenido({ aviso }: { aviso: AvisoDelCarrito }) {
             <span className="font-bold tabular-nums">{resumen.costo}</span>
           </p>
           <p className="text-muted-foreground">{resumen.plazo}</p>
+          {preventaFecha && <p className="font-semibold">Lleva productos en preventa: se despacha desde el {fechaLarga(preventaFecha)}.</p>}
         </div>
       </div>
 

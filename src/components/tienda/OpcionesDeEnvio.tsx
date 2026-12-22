@@ -25,13 +25,18 @@ interface Props {
   onElegirSucursal: (id: string) => void;
   /** "Elegí la sucursal donde retirás.", cuando se quiso confirmar sin elegirla. */
   errorDeSucursal?: string;
+  /**
+   * La compra lleva productos en preventa: los días hábiles cuentan desde el despacho y no se muestra la fecha que
+   * estima el transporte, que supone que sale hoy.
+   */
+  enPreventa?: boolean;
 }
 
 function Etiqueta({ children }: { children: React.ReactNode }) {
   return <span className="rounded-chip bg-accent px-2.5 py-0.5 text-xs font-medium text-foreground">{children}</span>;
 }
 
-export function OpcionesDeEnvio({ opciones, elegidaId, onElegir, sucursalId, onElegirSucursal, errorDeSucursal }: Props) {
+export function OpcionesDeEnvio({ opciones, elegidaId, onElegir, sucursalId, onElegirSucursal, errorDeSucursal, enPreventa = false }: Props) {
   const [verTodas, setVerTodas] = useState(false);
   const idDeLaLista = useId();
   const elegida = opciones.find((o) => o.id === elegidaId) ?? null;
@@ -92,7 +97,7 @@ export function OpcionesDeEnvio({ opciones, elegidaId, onElegir, sucursalId, onE
 
       <div id={idDeLaLista} className="space-y-2.5">
         {visibles.map((opcion) => {
-          const fecha = fechaEstimada(opcion.entrega_estimada);
+          const fecha = enPreventa ? "" : fechaEstimada(opcion.entrega_estimada);
           const demora = textoDeDemora(opcion);
           const plazo = [demora, fecha ? `llega cerca del ${fecha}` : ""].filter(Boolean).join(" · ");
           const titulo = opcion.transporte ?? (formaDe(opcion) === "sucursal" ? "Retiro en sucursal del transporte" : "A domicilio");
@@ -149,7 +154,11 @@ export function OpcionesDeEnvio({ opciones, elegidaId, onElegir, sucursalId, onE
       )}
 
       {lista.some((o) => textoDeDemora(o)) && (
-        <p className="text-xs text-muted-foreground">Los días hábiles cuentan desde que se acredita el pago. La fecha la estima el transporte.</p>
+        <p className="text-xs text-muted-foreground">
+          {enPreventa
+            ? "Los días hábiles cuentan desde el despacho de la preventa."
+            : "Los días hábiles cuentan desde que se acredita el pago. La fecha la estima el transporte."}
+        </p>
       )}
     </div>
   );

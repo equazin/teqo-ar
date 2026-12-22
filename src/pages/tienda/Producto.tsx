@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { CreditCard, Cpu, Minus, Plus, RotateCcw, ShieldCheck, Truck } from "lucide-react";
+import { CalendarClock, CreditCard, Cpu, Minus, Plus, RotateCcw, ShieldCheck, Truck } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EsperaDePagina, hayVistaPrevia } from "@/components/RouteLoading";
 import { Tienda } from "@/components/tienda/Tienda";
@@ -17,7 +17,10 @@ import { CalificacionDelProducto } from "@/components/tienda/opiniones/Calificac
 import { CalificacionDeLaTienda } from "@/components/tienda/opiniones/CalificacionDeLaTienda";
 import { OpinionesDelProducto } from "@/components/tienda/opiniones/OpinionesDelProducto";
 import { TarjetaDeAsesoramiento } from "@/components/tienda/AsesoramientoGamer";
-import { encontrarCategoria, imagenPrincipal, imagenesDe, listarCategorias, obtenerProducto, rutaDeCategoria, rutaDelProducto, type ProductoPublico } from "@/lib/tienda/catalogo";
+import { AvisoDeLlegada } from "@/components/tienda/AvisoDeLlegada";
+import { encontrarCategoria, imagenPrincipal, imagenesDe, listarCategorias, obtenerProducto, preventaDe, rutaDeCategoria, rutaDelProducto, seVende, type ProductoPublico } from "@/lib/tienda/catalogo";
+import { cancelarAvisoDeLlegada, tomarBajaDelAviso } from "@/lib/tienda/llegadas";
+import { fechaCorta, fechaLarga } from "@/lib/tienda/preventa";
 import { tipoParaCadena } from "@/lib/tienda/asesoramiento";
 import { marcarBarraDeCompra } from "@/lib/tienda/barrasFijas";
 import { formatearPesos } from "@/lib/tienda/dinero";
@@ -66,6 +69,7 @@ function BarraDeCompra({ producto, cantidad, visible, alAgregar, alComprar }: Pr
   const conMedio = precios.length > 1 ? `con ${medioEnFrase(principal)}` : "precio final con IVA";
   const foto = imagenPrincipal(producto);
   const agregar = cantidad > 1 ? `Agregar ${cantidad}` : "Agregar";
+  const preventa = preventaDe(producto);
 
   return (
     <div
@@ -81,6 +85,7 @@ function BarraDeCompra({ producto, cantidad, visible, alAgregar, alComprar }: Pr
       {celular ? (
         <div className="flex items-center justify-between gap-3 px-4 py-3">
           <div className="flex min-w-0 flex-col gap-0.5">
+            {preventa && <p className="text-xs font-bold">Preventa · se despacha desde el {fechaCorta(preventa)}</p>}
             <p className="flex flex-wrap items-baseline gap-x-1.5">
               <span className="text-xl font-bold leading-tight tabular-nums">{formatearPesos(principal.precio)}</span>
               <span className="text-xs text-muted-foreground">{conMedio}</span>
@@ -125,7 +130,8 @@ function CajaDeCompra({ producto }: { producto: ProductoPublico }) {
   const navigate = useNavigate();
   const [cantidad, setCantidad] = useState(1);
   const comparando = useComparador().some((p) => p.id === producto.id);
-  const disponible = producto.hay_stock && producto.precio_final_ars !== null;
+  const disponible = seVende(producto) && producto.precio_final_ars !== null;
+  const preventa = preventaDe(producto);
   const caja = useRef<HTMLDivElement>(null);
   const celular = useEsCelular();
   const { pasado, fueraDeVista } = useLugarEnPantalla(caja);
@@ -140,7 +146,19 @@ function CajaDeCompra({ producto }: { producto: ProductoPublico }) {
       {disponible && <BarraDeCompra producto={producto} cantidad={cantidad} visible={conBarra} alAgregar={() => agregarYAvisar(producto, cantidad)} alComprar={comprarAhora} />}
       <PreciosDelProducto producto={producto} tamano="ficha" />
       {producto.precio_final_ars !== null && <SumasPuntos monto={producto.precio_final_ars * cantidad} prefijo="Sumás desde" />}
-      <EstadoDeStock producto={producto} className="text-sm" />
+      {preventa ? (
+        <div className="flex items-start gap-3 rounded-xl border border-foreground bg-secondary px-4 py-3.5">
+          <CalendarClock className="mt-0.5 h-5 w-5 shrink-0" aria-hidden />
+          <div className="flex flex-col gap-1 text-sm">
+            <p className="text-[15px] font-bold">Preventa: se despacha desde el {fechaLarga(preventa)}</p>
+            <p className="text-muted-foreground">
+              Todavía no tiene stock: lo comprás ahora y sale cuando ingresa. Si lo comprás junto con otros productos, el pedido se despacha completo en esa fecha.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <EstadoDeStock producto={producto} className="text-sm" />
+      )}
       <div className="flex flex-wrap gap-2.5">
         <div className="flex h-12 items-center overflow-hidden rounded-xl border border-input">
           <button
@@ -190,8 +208,23 @@ function CajaDeCompra({ producto }: { producto: ProductoPublico }) {
           {comparando ? "En el comparador" : "Sumar al comparador"}
         </button>
       </div>
+      {/* Sin stock: el aviso es el camino. En preventa: una línea para quien prefiere esperar a que haya stock. */}
+      {!producto.hay_stock && <AvisoDeLlegada key={producto.id} productoId={producto.id} variante={preventa ? "preventa" : "sin-stock"} enCamino={producto.en_camino === true} />}
     </div>
   );
+}
+
+/** El enlace "cancelalo acá" del correo de preventa: borra el pedido de aviso y lo confirma arriba de la ficha. */
+function useBajaDelAviso(): string | null {
+  const [aviso, setAviso] = useState<string | null>(null);
+  useEffect(() => {
+    const token = tomarBajaDelAviso();
+    if (!token) return;
+    cancelarAvisoDeLlegada(token)
+      .then((habia) => setAviso(habia ? "Listo: cancelamos el aviso y borramos tu email de este producto." : "No hay ningún aviso pendiente con ese enlace: puede que ya lo hayamos borrado."))
+      .catch(() => setAviso("No pudimos cancelar el aviso. Probá de nuevo desde el enlace del correo."));
+  }, []);
+  return aviso;
 }
 
 function Envio({ producto }: { producto: ProductoPublico }) {
@@ -210,7 +243,7 @@ function Envio({ producto }: { producto: ProductoPublico }) {
     };
   }, [producto.id, producto.peso_kg, producto.precio_final_ars]);
 
-  const envio = resumenDelEnvio(cotizacion);
+  const envio = resumenDelEnvio(cotizacion, preventaDe(producto) !== null);
   // Solo se dice "el mismo precio y el mismo plazo" cuando es cierto: con tarifa fija. Lo que se cotiza según el
   // destino lo avisa, en vez de mostrar un costo o un plazo que no se conocen todavía.
   const nota = !cotizacion
@@ -353,6 +386,7 @@ export default function Producto() {
   // cuando llegan las opiniones, después que el producto: Tienda ya buscó esa parte de la página al entrar y no la
   // encontró. Se la lleva a la vista cuando aparece.
   const { hash, pathname } = useLocation();
+  const bajaDelAviso = useBajaDelAviso();
   const haySeccionDeOpiniones = conOpiniones !== null;
   useEffect(() => {
     if (haySeccionDeOpiniones && hash === "#opiniones") document.getElementById("opiniones")?.scrollIntoView({ behavior: "instant" });
@@ -420,6 +454,11 @@ export default function Producto() {
         <div className="hidden md:block">
           <MigasDePan migas={migas.length > 0 ? migas : [{ nombre: producto.nombre }]} />
         </div>
+        {bajaDelAviso && (
+          <p role="status" className="-mt-6 rounded-2xl border border-border bg-secondary p-4 text-sm">
+            {bajaDelAviso}
+          </p>
+        )}
 
         {/* En el celular: el nombre, la foto y después el resto, con el precio y "Agregar" fijos abajo. En la compu,
             la foto a la izquierda y todo lo demás en una columna a la derecha. */}

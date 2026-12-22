@@ -1,5 +1,6 @@
 import { supabase } from "@/lib/supabase";
 import { CUOTAS_SIN_INTERES } from "@/lib/tienda/precios";
+import { esFecha } from "@/lib/tienda/preventa";
 
 export type MedioDePago = "mercadopago" | "mercadopago_cuotas" | "transferencia" | "mobbex" | "openpay";
 
@@ -51,12 +52,30 @@ export interface PedidoNuevo {
   medio_pago: MedioDePago;
   cupon?: string;
   notas?: string;
+  /** Con productos en preventa: la fecha de despacho que el comprador vio y aceptó ("2027-01-15"). */
+  preventa_aceptada?: string;
 }
 
 export interface PedidoCreado {
   id: number;
   numero: string;
   token: string;
+  /** Desde cuándo se despacha, si la compra lleva productos en preventa. */
+  preventa_fecha?: string | null;
+}
+
+/**
+ * El pedido lleva productos en preventa y falta aceptar la fecha de despacho (o cambió desde que se vio): no se creó
+ * nada. Trae la fecha que dice el servidor para mostrarla y pedir la confirmación.
+ */
+export class PreventaSinAceptar extends Error {
+  constructor(
+    mensaje: string,
+    readonly fecha: string,
+  ) {
+    super(mensaje);
+    this.name = "PreventaSinAceptar";
+  }
 }
 
 export interface ItemDelPedido {
@@ -70,6 +89,8 @@ export interface ItemDelPedido {
   slug: string | null;
   categoria_slug: string | null;
   imagen: string | null;
+  /** La línea se vendió en preventa: desde cuándo se despacha. */
+  preventa_fecha?: string | null;
 }
 
 export interface PedidoPublico {
@@ -85,6 +106,8 @@ export interface PedidoPublico {
   envio_costo: number | null;
   envio_demora_dias_min: number | null;
   envio_demora_dias_max: number | null;
+  /** La compra lleva productos en preventa: se despacha completa desde este día ("2027-01-15"). */
+  preventa_fecha?: string | null;
   descuento: number | null;
   medio_pago: string | null;
   seguimiento: string | null;
@@ -152,8 +175,12 @@ export async function crearPedido(pedido: PedidoNuevo): Promise<PedidoCreado> {
     headers: { "Content-Type": "application/json", ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) },
     body: JSON.stringify(pedido),
   });
-  const json = (await respuesta.json().catch(() => ({}))) as { ok?: boolean; data?: PedidoCreado; error?: string };
-  if (!respuesta.ok || !json.data) throw new Error(json.error ?? "No se pudo crear el pedido.");
+  const json = (await respuesta.json().catch(() => ({}))) as { ok?: boolean; data?: PedidoCreado; error?: string; details?: { preventa_fecha?: unknown } };
+  if (!respuesta.ok || !json.data) {
+    const fecha = json.details?.preventa_fecha;
+    if (respuesta.status === 409 && esFecha(fecha)) throw new PreventaSinAceptar(json.error ?? "Este pedido tiene productos en preventa.", fecha);
+    throw new Error(json.error ?? "No se pudo crear el pedido.");
+  }
   return json.data;
 }
 

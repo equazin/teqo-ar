@@ -5,15 +5,31 @@ import { toast } from "sonner";
 import { Skeleton } from "@/components/ui/skeleton";
 import { agregarAlCarrito } from "@/lib/tienda/carrito";
 import { abrirAvisoDelCarrito, type ProductoAgregado } from "@/lib/tienda/avisoDelCarrito";
-import { descuentoDe, imagenPrincipal, rutaDelProducto, type ProductoPublico } from "@/lib/tienda/catalogo";
+import { descuentoDe, imagenPrincipal, preventaDe, rutaDelProducto, seVende, type ProductoPublico } from "@/lib/tienda/catalogo";
+import { fechaCorta } from "@/lib/tienda/preventa";
 import { alternarComparacion, useComparador } from "@/lib/tienda/comparador";
 import { datosClave } from "@/lib/tienda/ficha";
 import { cn } from "@/lib/utils";
 import { partesDelPrecioDeTarjeta } from "./Precio";
 import { IdeaDeRegalo } from "./Fiestas";
 
-export function EstadoDeStock({ producto, className }: { producto: Pick<ProductoPublico, "hay_stock" | "pocas_unidades">; className?: string }) {
-  if (!producto.hay_stock) return <span className={cn("text-[13px] text-muted-foreground", className)}>Sin stock</span>;
+type DatosDeStock = Pick<ProductoPublico, "hay_stock" | "pocas_unidades" | "preventa" | "preventa_fecha" | "en_camino">;
+
+/**
+ * El estado de un producto: en stock, últimas unidades, en preventa (con el día desde el que se despacha), sin stock
+ * con ingreso próximo, o sin stock. La preventa puede ocupar dos renglones en una tarjeta angosta.
+ */
+export function EstadoDeStock({ producto, className }: { producto: DatosDeStock; className?: string }) {
+  const preventa = preventaDe(producto);
+  if (preventa)
+    return (
+      <span className={cn("inline-flex items-start gap-1.5 text-[13px] font-medium", className, "whitespace-normal")}>
+        <span className="mt-[5px] h-2 w-2 shrink-0 rounded-full bg-foreground" aria-hidden />
+        <span>Preventa · se despacha desde el {fechaCorta(preventa)}</span>
+      </span>
+    );
+  if (!producto.hay_stock)
+    return <span className={cn("text-[13px] text-muted-foreground", className)}>{producto.en_camino ? "Sin stock · próximo ingreso" : "Sin stock"}</span>;
   if (producto.pocas_unidades)
     return (
       <span className={cn("inline-flex items-center gap-1.5 text-[13px] font-medium", className)}>
@@ -121,6 +137,7 @@ export function TarjetaProducto({ producto, conComparar = false, className }: Pr
             <span className="rounded-chip bg-primary px-2.5 py-1 text-xs font-bold tabular-nums text-primary-foreground">{descuento >= 1 ? `−${descuento} %` : "Oferta"}</span>
           )}
           {producto.pocas_unidades && producto.hay_stock && <span className="rounded-chip bg-background px-2 py-1 text-[11px] font-bold">Últimas unidades</span>}
+          {preventaDe(producto) && <span className="rounded-chip bg-foreground px-2 py-1 text-[11px] font-bold text-background">Preventa</span>}
           <IdeaDeRegalo productoId={producto.id} />
         </div>
       </div>
@@ -156,7 +173,7 @@ export function TarjetaProducto({ producto, conComparar = false, className }: Pr
             </button>
             <button
               type="button"
-              disabled={!producto.hay_stock || producto.precio_final_ars === null}
+              disabled={!seVende(producto) || producto.precio_final_ars === null}
               onClick={() => agregarYAvisar(producto)}
               className="h-10 min-w-[4.75rem] flex-1 rounded-xl bg-primary px-3 text-[13px] font-bold text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:bg-secondary disabled:text-muted-foreground"
             >
@@ -170,7 +187,7 @@ export function TarjetaProducto({ producto, conComparar = false, className }: Pr
           <EstadoDeStock producto={producto} className="whitespace-nowrap" />
           <button
             type="button"
-            disabled={!producto.hay_stock || producto.precio_final_ars === null}
+            disabled={!seVende(producto) || producto.precio_final_ars === null}
             onClick={() => agregarYAvisar(producto)}
             className="h-10 w-full rounded-xl bg-primary px-3.5 text-sm font-bold text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:bg-secondary disabled:text-muted-foreground"
           >

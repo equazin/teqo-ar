@@ -85,6 +85,24 @@ function escapar(texto) {
 
 const formatoPesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 });
 
+// La preventa, con las mismas reglas que la tienda (src/lib/tienda/catalogo.ts y api/_shared/preventa.ts).
+const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+const FECHA = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** Desde qué día se despacha un producto sin stock que se vende en preventa; null si no está en preventa. */
+function preventaDe(p) {
+  return !p.hay_stock && p.preventa === true && FECHA.test(p.preventa_fecha ?? "") ? p.preventa_fecha : null;
+}
+function fechaLarga(fecha) {
+  const [, anio, mes, dia] = FECHA.exec(fecha);
+  return `${Number(dia)} de ${MESES[Number(mes) - 1]} de ${anio}`;
+}
+function estadoDeStock(p) {
+  const preventa = preventaDe(p);
+  if (preventa) return `Preventa: se despacha desde el ${fechaLarga(preventa)}`;
+  if (p.hay_stock) return "En stock";
+  return p.en_camino ? "Sin stock · próximo ingreso" : "Sin stock";
+}
+
 /**
  * Codifica el camino de la dirección de una foto: un «?» o un «%» suelto en el nombre del archivo la rompe.
  * Copia de src/lib/direccionDeImagen.ts (este script no puede importar TypeScript): si cambia una, cambiar la otra.
@@ -625,12 +643,18 @@ async function main() {
   };
 
   const productos = [];
+  const COLUMNAS = "id, slug, nombre, descripcion_corta, imagenes, imagen, categoria_id, categoria_slug, categoria_nombre, marca, hay_stock, precio_final_ars, precio_lista_ars, sku, specs, tags, destacado";
+  // La preventa y el ingreso próximo llegaron con la migración 170. Contra una base que todavía no la tiene, las
+  // páginas se escriben sin eso en vez de frenar la publicación.
+  let columnas = `${COLUMNAS}, preventa, preventa_fecha, en_camino`;
+  const leer = (desde) => supabase.from("tienda_productos").select(columnas).order("id").range(desde, desde + 999);
   for (let desde = 0; desde < MAXIMO_DE_PRODUCTOS; desde += 1000) {
-    const { data, error } = await supabase
-      .from("tienda_productos")
-      .select("id, slug, nombre, descripcion_corta, imagenes, imagen, categoria_id, categoria_slug, categoria_nombre, marca, hay_stock, precio_final_ars, precio_lista_ars, sku, specs, tags, destacado")
-      .order("id")
-      .range(desde, desde + 999);
+    let { data, error } = await leer(desde);
+    if (error && columnas !== COLUMNAS && /preventa|en_camino/.test(error.message ?? "")) {
+      console.warn("[prerender] La vista todavía no tiene las columnas de preventa: las páginas se escriben sin ella.");
+      columnas = COLUMNAS;
+      ({ data, error } = await leer(desde));
+    }
     if (error) throw new Error(`No se pudieron leer los productos: ${error.message}`);
     productos.push(...(data ?? []));
     if (!data || data.length < 1000) break;
@@ -782,7 +806,9 @@ async function main() {
               url: sitio + ruta,
               priceCurrency: "ARS",
               price: Number(p.precio_final_ars),
-              availability: p.hay_stock ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+              ...(preventaDe(p)
+                ? { availability: "https://schema.org/PreOrder", availabilityStarts: preventaDe(p) }
+                : { availability: p.hay_stock ? "https://schema.org/InStock" : "https://schema.org/OutOfStock" }),
               itemCondition: "https://schema.org/NewCondition",
               seller: { "@type": "Organization", "@id": `${sitio}/#organization`, name: NOMBRE, url: sitio },
             },
@@ -816,7 +842,7 @@ async function main() {
       foto +
       `<div class="previa-resto"><p class="previa-precio">${
         p.precio_final_ars !== null ? `${escapar(formatoPesos.format(p.precio_final_ars))} · precio final con IVA incluido` : "Precio a confirmar"
-      } · ${p.hay_stock ? "En stock" : "Sin stock"}</p><p>${escapar(descripcion)}</p>${
+      } · ${escapar(estadoDeStock(p))}</p><p>${escapar(descripcion)}</p>${
         specs.length > 0 ? `<table>${specs.map(([k, v]) => `<tr><th>${escapar(k)}</th><td>${escapar(v)}</td></tr>`).join("")}</table>` : ""
       }<p>Envío a domicilio a todo el país, salvo Tierra del Fuego. Configuración de fábrica.</p></div></div></main>`;
     escribirPagina(ruta, armarPagina(base, { titulo: p.nombre, descripcion, ruta, extraHead, cuerpo, imagen, tipo: "product" }));

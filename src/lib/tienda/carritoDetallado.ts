@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { listarProductosPorIds, type PrecioPorMedio, type ProductoPublico } from "./catalogo";
+import { listarProductosPorIds, preventaDe, seVende, type PrecioPorMedio, type ProductoPublico } from "./catalogo";
+import { fechaDelPedido } from "./preventa";
 import { precioConMedio, preciosDe } from "./precios";
 import { useCarrito, type LineaDelCarrito } from "./carrito";
 import { esPcCompleta, servicioDisponible, useServicios, type ServicioPublico } from "./servicios";
@@ -96,18 +97,25 @@ export function useCarritoDetallado() {
         // Sin leer todavía: está cargando, no es que el producto ya no esté.
         if (!producto && !productos.has(linea.productoId)) return [];
         if (!producto) return [`Un producto del carrito ya no está en la tienda.`];
-        if (!producto.hay_stock) return [`"${producto.nombre}" se quedó sin stock.`];
+        if (!seVende(producto)) return [`"${producto.nombre}" se quedó sin stock.`];
         if (producto.precio_final_ars === null) return [`"${producto.nombre}" no tiene precio todavía.`];
         return linea.cantidad > 0 ? [] : [];
       }),
     [lineas, productos],
   );
 
+  /**
+   * Si el carrito lleva productos en preventa: desde qué día se despacha la compra entera (el más lejano). Es lo que
+   * sabe el navegador; al confirmar decide el servidor, con el stock del momento.
+   */
+  const preventaFecha = useMemo(() => fechaDelPedido(lineas.map(({ producto }) => (producto ? preventaDe(producto) : null))), [lineas]);
+
   return {
     carrito,
     lineas,
     unidades,
     subtotal,
+    preventaFecha,
     medios,
     subtotalPorMedio,
     pcCompleta,

@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { formatearPesos } from "@/lib/tienda/dinero";
 import { textoDeDemora } from "@/lib/tienda/envios";
 import { etiquetaDeEstado, type PedidoPublico } from "@/lib/tienda/pedidos";
+import { esFecha, fechaLarga } from "@/lib/tienda/preventa";
 import { resolveProductImageUrl } from "@/lib/productImage";
 
 const formatoFecha = new Intl.DateTimeFormat("es-AR", { dateStyle: "long" });
@@ -15,6 +16,8 @@ export function ResumenDeCompra({ pedido }: { pedido: PedidoPublico }) {
   // número de seguimiento; cancelada, reintegrada o vencida no promete cuándo llega.
   const esperaElPago = pedido.estado === "pendiente_pago";
   const demora = textoDeDemora({ demora_dias_min: pedido.envio_demora_dias_min, demora_dias_max: pedido.envio_demora_dias_max });
+  // La fecha de la preventa se muestra hasta que la compra sale: después cuenta el seguimiento del envío.
+  const preventa = esFecha(pedido.preventa_fecha) && ["pendiente_pago", "pagado", "preparando"].includes(pedido.estado) ? pedido.preventa_fecha : null;
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -24,6 +27,11 @@ export function ResumenDeCompra({ pedido }: { pedido: PedidoPublico }) {
           <Badge variant={pedido.estado === "pagado" || pedido.estado === "entregado" ? "success" : "secondary"}>{etiquetaDeEstado(pedido.estado)}</Badge>
         </div>
         <p className="text-sm text-muted-foreground">Hecha el {formatoFecha.format(new Date(pedido.creado_en))}</p>
+        {preventa && (
+          <p className="rounded-2xl border border-foreground bg-secondary p-4 text-sm">
+            <strong className="font-bold">Compra en preventa.</strong> Se despacha completa desde el {fechaLarga(preventa)}, cuando ingresen los productos que todavía no tienen stock.
+          </p>
+        )}
 
         <ul className="divide-y divide-border rounded-2xl border border-border bg-card">
           {pedido.items.map((item) => (
@@ -41,6 +49,7 @@ export function ResumenDeCompra({ pedido }: { pedido: PedidoPublico }) {
                 )}
                 <p className="text-sm text-muted-foreground">
                   {item.cantidad} {item.cantidad === 1 ? "unidad" : "unidades"}
+                  {preventa && esFecha(item.preventa_fecha) ? " · en preventa" : ""}
                 </p>
               </div>
               <p className="font-bold tabular-nums">{item.precio_final !== null ? formatearPesos(item.precio_final * item.cantidad) : ""}</p>
@@ -91,7 +100,7 @@ export function ResumenDeCompra({ pedido }: { pedido: PedidoPublico }) {
                 </p>
               </>
             )}
-            {demora && esperaElPago && <p className="text-muted-foreground">{demora} desde que se acredita el pago.</p>}
+            {demora && esperaElPago && <p className="text-muted-foreground">{demora} {preventa ? "desde el despacho" : "desde que se acredita el pago"}.</p>}
           </div>
         )}
       </aside>

@@ -1,5 +1,6 @@
 import { supabase } from "@/lib/supabase";
 import { resolveProductImageUrl } from "@/lib/productImage";
+import { esFecha } from "./preventa";
 
 /**
  * Catálogo público de la tienda. Lee solo la vista `tienda_productos` y los RPC
@@ -28,6 +29,12 @@ export interface ProductoPublico {
   marca: string | null;
   hay_stock: boolean;
   pocas_unidades: boolean;
+  /** Sin stock, pero se puede comprar en preventa: se despacha desde `preventa_fecha` (migración 170). */
+  preventa?: boolean;
+  /** Desde qué día se despacha la preventa ("2027-01-15"); null si no está en preventa. */
+  preventa_fecha?: string | null;
+  /** Sin stock y sin preventa, con unidades en camino: todavía no se puede comprar. La cantidad nunca es pública. */
+  en_camino?: boolean;
   sku: string | null;
   iva_rate: number | null;
   precio_final_ars: number | null;
@@ -84,7 +91,17 @@ export const POR_PAGINA = 24;
 const COLUMNAS =
   "id, slug, nombre, descripcion_corta, descripcion, imagenes, imagen, categoria_nombre, categoria_id, " +
   "categoria_slug, marca_id, marca, hay_stock, pocas_unidades, sku, iva_rate, precio_final_ars, " +
-  "precio_lista_ars, oferta, tags, peso_kg, destacado, specs, ficha, precios_por_medio";
+  "precio_lista_ars, oferta, tags, peso_kg, destacado, specs, ficha, precios_por_medio, preventa, preventa_fecha, en_camino";
+
+/** Desde qué día se despacha si hoy se compra en preventa; null si tiene stock o no está en preventa. */
+export function preventaDe(producto: Pick<ProductoPublico, "hay_stock" | "preventa" | "preventa_fecha">): string | null {
+  return !producto.hay_stock && producto.preventa === true && esFecha(producto.preventa_fecha) ? producto.preventa_fecha : null;
+}
+
+/** Se puede comprar: tiene stock o está en preventa. Las selecciones del inicio, los regalos y Armá tu PC miran solo el stock. */
+export function seVende(producto: Pick<ProductoPublico, "hay_stock" | "preventa" | "preventa_fecha">): boolean {
+  return producto.hay_stock || preventaDe(producto) !== null;
+}
 
 export const SEGMENTO_SIN_CATEGORIA = "productos";
 

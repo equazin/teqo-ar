@@ -10,7 +10,8 @@ import { ChipsDeDatos, EstadoDeStock, GrillaProductos } from "@/components/tiend
 import { FilaDeServicio } from "@/components/tienda/ArmadorPartes";
 import { alternarServicio, cambiarCantidad, quitarDelCarrito, reponerEnElCarrito } from "@/lib/tienda/carrito";
 import { useCarritoDetallado } from "@/lib/tienda/carritoDetallado";
-import { imagenPrincipal, rutaDelProducto, type ProductoPublico } from "@/lib/tienda/catalogo";
+import { imagenPrincipal, rutaDelProducto, seVende, type ProductoPublico } from "@/lib/tienda/catalogo";
+import { fechaLarga } from "@/lib/tienda/preventa";
 import { marcarBarraDeCompra } from "@/lib/tienda/barrasFijas";
 import { formatearPesos } from "@/lib/tienda/dinero";
 import { useEsCelular, useLugarEnPantalla } from "@/lib/tienda/pantalla";
@@ -96,7 +97,7 @@ function AvisoDelEmail({ texto }: { texto: string | null }) {
 export default function Carrito() {
   usarSeo("Carrito");
   const avisoDelEmail = useEnlaceDelEmail();
-  const { lineas, unidades, subtotal, medios, subtotalPorMedio, pcCompleta, serviciosOfrecidos, serviciosElegidos, itemsDeEnvio, claveDeEnvio, cargando, problemas, listoParaComprar } =
+  const { lineas, unidades, subtotal, medios, subtotalPorMedio, pcCompleta, serviciosOfrecidos, serviciosElegidos, itemsDeEnvio, claveDeEnvio, cargando, problemas, listoParaComprar, preventaFecha } =
     useCarritoDetallado();
   const [envio, setEnvio] = useState<CotizacionDeEnvio | null>(null);
   const [medio, setMedio] = useState<string>("transferencia");
@@ -177,7 +178,7 @@ export default function Carrito() {
   const medioElegido = medios.find((m) => m.id === medioActual) ?? null;
   const subtotalDelMedio = subtotalPorMedio[medioActual] ?? subtotal;
   const total = subtotalDelMedio + (costoEnvio ?? 0);
-  const resumenEnvio = resumenDelEnvio(envio);
+  const resumenEnvio = resumenDelEnvio(envio, preventaFecha !== null);
   const textoEnvio = resumenEnvio.costo;
   // Lo que se cotiza según el destino todavía no está en el total: el carrito lo dice en vez de prometer que "el
   // total que ves acá es el que vas a pagar".
@@ -222,7 +223,7 @@ export default function Carrito() {
                             {producto.nombre}
                           </Link>
                           <ChipsDeDatos datos={datosClave(producto, 3)} />
-                          {producto.hay_stock ? <EstadoDeStock producto={producto} /> : <p className="text-sm text-danger">Sin stock: sacalo del carrito para seguir.</p>}
+                          {seVende(producto) ? <EstadoDeStock producto={producto} /> : <p className="text-sm text-danger">Sin stock: sacalo del carrito para seguir.</p>}
                         </>
                       ) : (
                         <p className="font-medium text-muted-foreground">{cargando ? "Cargando" : "Este producto ya no está en la tienda"}</p>
@@ -350,6 +351,11 @@ export default function Carrito() {
               <p className="text-[13px] leading-relaxed text-muted-foreground">Al confirmar te damos los datos de la cuenta. El pedido se prepara cuando se acredita la transferencia.</p>
             )}
             <SumasPuntos monto={subtotalDelMedio} />
+            {preventaFecha && (
+              <p className="rounded-xl border border-foreground bg-secondary p-3 text-sm">
+                <strong className="font-bold">Tu carrito lleva productos en preventa.</strong> El pedido se despacha completo desde el {fechaLarga(preventaFecha)}.
+              </p>
+            )}
             {problemas.length > 0 && (
               <ul className="flex flex-col gap-1 rounded-xl bg-error-fondo p-3 text-sm text-danger">
                 {problemas.map((p) => (
