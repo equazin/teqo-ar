@@ -353,6 +353,8 @@ export const pedidoDelPanelSchema = pedidoDeLaTiendaSchema.omit({ cupon: true, c
   descuento: z.coerce.number().min(0).max(100_000_000).optional(),
   // El mail de "compra recibida" (con el enlace para pagar) sale solo si se marca.
   avisar_al_comprador: z.boolean().optional(),
+  // Solo al editar: el envío queda como estaba (precio, transporte, sucursal y datos para Zipnova).
+  mantener_envio: z.boolean().optional(),
 });
 
 export type PedidoDelPanel = z.infer<typeof pedidoDelPanelSchema>;

@@ -51,6 +51,7 @@ export function PagosTab() {
   const [trabajando, setTrabajando] = useState<number | null>(null);
   const [reintegro, setReintegro] = useState<{ pago: PagoDelPanel; monto: string; motivo: string } | null>(null);
   const [cargarAbierto, setCargarAbierto] = useState(false);
+  const [editarId, setEditarId] = useState<number | null>(null);
 
   async function recargar() {
     const datos = await listarPagos();
@@ -135,6 +136,14 @@ export function PagosTab() {
           alCargar={() => void recargar().catch(() => undefined)}
         />
       )}
+      {isAdmin && editarId !== null && (
+        <CargarPedido
+          abierto
+          pedidoId={editarId}
+          alCerrar={() => setEditarId(null)}
+          alCargar={() => void recargar().catch(() => undefined)}
+        />
+      )}
 
       {visibles.length === 0 ? (
         <p className="text-sm text-muted-foreground">No hay pedidos de la tienda con ese filtro.</p>
@@ -188,6 +197,11 @@ export function PagosTab() {
                       {pedido.payment_method === "transferencia" && (pedido.status === "pendiente_pago" || pedido.status === "vencido") && (
                         <Button size="sm" disabled={ocupado} onClick={() => accion(pedido, () => validarTransferencia(pedido.id), "Transferencia confirmada: el pedido quedó pagado")}>
                           Confirmar transferencia
+                        </Button>
+                      )}
+                      {pedido.status === "pendiente_pago" && (
+                        <Button size="sm" variant="outline" disabled={ocupado} onClick={() => setEditarId(pedido.id)}>
+                          Editar pedido
                         </Button>
                       )}
                       {pedido.status === "pendiente_pago" && (

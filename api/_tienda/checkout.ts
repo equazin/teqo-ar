@@ -194,16 +194,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
  */
 export interface OpcionesDelPanel {
   envioAMano: number | null;
+  /** Al editar: el envío que ya tenía el pedido, sin volver a cotizar. */
+  envioPrevio?: OpcionDeEnvio;
   descuento: number;
   avisarAlComprador: boolean;
 }
 
-export async function crearPedido(
+interface PedidoCalculado {
+  items: Array<Record<string, unknown>>;
+  lineasDelEmail: Array<{ nombre: string; cantidad: number; precioFinal: number }>;
+  subtotal: number;
+  envio: OpcionDeEnvio;
+  forma: "domicilio" | "sucursal";
+  sucursal: { id: number; nombre: string; direccion: string } | undefined;
+  costoEnvio: number;
+  descuento: number;
+  cuponId: string | null;
+  total: number;
+}
+
+/**
+ * Precios, servicios, envío, cupón y total de un pedido, con lo que dice la base y nunca con lo que manda el navegador.
+ * Lo usan el checkout, la carga desde el panel y la edición de un pedido pendiente (que pasa lo que ya reserva).
+ */
+async function calcularPedido(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
   pedido: PedidoDeLaTienda,
   usuario: UsuarioDeLaSesion | null,
-  panel: OpcionesDelPanel | null = null,
-): Promise<{ resultado: { id: number; numero: string; token: string }; aviso: Promise<void> }> {
-  const supabase = getSupabaseAdmin();
+  panel: OpcionesDelPanel | null,
+  reservadoPorElPedido: Map<number, number> = new Map(),
+): Promise<PedidoCalculado> {
 
   // Un producto por línea, sumando cantidades repetidas.
   const cantidades = new Map<number, number>();
@@ -252,7 +272,8 @@ export async function crearPedido(
     // Desde el panel se puede vender lo que todavía no se publicó (por ejemplo, sin foto); nunca lo inactivo.
     if (!p || !p.active || (!p.publicado && !panel)) throw new Error("Un producto del carrito ya no está en la tienda.");
     if (p.precio_final_ars === null) throw new Error(`"${nombreDe(p)}" no tiene precio todavía. Sacalo del carrito para seguir.`);
-    const disponible = p.stock - (p.stock_reserved ?? 0);
+    // Al editar un pedido, lo que ya reserva ese mismo pedido cuenta como disponible.
+    const disponible = p.stock - (p.stock_reserved ?? 0) + (reservadoPorElPedido.get(p.id) ?? 0);
     if (cantidad > disponible) throw new Error(`No queda stock suficiente de "${nombreDe(p)}": quedan ${Math.max(disponible, 0)} unidades.`);
 
     const precioFinal = conMargenDelMedio(Number(p.precio_final_ars));
@@ -335,7 +356,9 @@ export async function crearPedido(
   // Se mira antes de usar una cotización guardada: una de antes de cerrar ese destino no habilita la compra.
   const sinCobertura = provinciaSinCobertura(await destinosSinCobertura(supabase), destinoDelEnvio);
   if (sinCobertura) throw new Error(mensajeSinCobertura(sinCobertura));
-  const envio = panel?.envioAMano != null ? envioAMano(panel.envioAMano) : await envioCotizado(supabase, pedido, itemsDeEnvio, subtotal, destinoDelEnvio);
+  const envio =
+    panel?.envioPrevio ??
+    (panel?.envioAMano != null ? envioAMano(panel.envioAMano) : await envioCotizado(supabase, pedido, itemsDeEnvio, subtotal, destinoDelEnvio));
   const forma = formaDe(envio);
   const sucursal = forma === "sucursal" ? envio.sucursales?.find((s) => s.id === pedido.envio.sucursal_id) : undefined;
   if (forma === "sucursal" && !sucursal) throw new Error("Elegí la sucursal del envío donde vas a retirar.");
@@ -376,6 +399,37 @@ export async function crearPedido(
   if (panel && panel.descuento > 0) descuento = aDosDecimales(Math.min(descuento + panel.descuento, subtotal));
 
   const total = aDosDecimales(subtotal + costoEnvio - descuento);
+  return { items, lineasDelEmail, subtotal, envio, forma, sucursal, costoEnvio, descuento, cuponId, total };
+}
+
+/** Lo que se eligió y lo que hace falta para crear el envío en Zipnova desde el panel. */
+function detalleDelEnvio(calculado: PedidoCalculado): Record<string, unknown> {
+  const { envio, forma, sucursal } = calculado;
+  return {
+    envio_detalle: {
+      // "domicilio" o "sucursal": lo leen el panel, los mails y la creación del envío en Zipnova.
+      opcion: forma,
+      sucursal_id: sucursal?.id ?? null,
+      sucursal: sucursal ? `${sucursal.nombre} · ${sucursal.direccion}` : null,
+      transporte: envio.transporte,
+      entrega_estimada: envio.entrega_estimada,
+      zipnova: envio.zipnova,
+      // Lo que le cuesta el envío a Teqo, para la ganancia del pedido en el panel (nunca sale al comprador).
+      costo: envio.costo,
+      cotizado_en: new Date().toISOString(),
+    },
+    shipping_transport: envio.transporte,
+  };
+}
+
+export async function crearPedido(
+  pedido: PedidoDeLaTienda,
+  usuario: UsuarioDeLaSesion | null,
+  panel: OpcionesDelPanel | null = null,
+): Promise<{ resultado: { id: number; numero: string; token: string }; aviso: Promise<void> }> {
+  const supabase = getSupabaseAdmin();
+  const calculado = await calcularPedido(supabase, pedido, usuario, panel);
+  const { items, lineasDelEmail, subtotal, envio, forma, costoEnvio, descuento, cuponId, total } = calculado;
 
   const { data: creado, error: errorCreacion } = await supabase.rpc("tienda_crear_pedido", {
     p_items: items,
@@ -395,25 +449,7 @@ export async function crearPedido(
   if (errorCreacion) throw new Error(errorCreacion.message);
   const resultado = creado as { id: number; numero: string; token: string };
 
-  // Lo que se eligió y lo que hace falta para crear el envío en Zipnova desde el panel.
-  const { error: errorDetalle } = await supabase
-    .from("orders")
-    .update({
-      envio_detalle: {
-        // "domicilio" o "sucursal": lo leen el panel, los mails y la creación del envío en Zipnova.
-        opcion: forma,
-        sucursal_id: sucursal?.id ?? null,
-        sucursal: sucursal ? `${sucursal.nombre} · ${sucursal.direccion}` : null,
-        transporte: envio.transporte,
-        entrega_estimada: envio.entrega_estimada,
-        zipnova: envio.zipnova,
-        // Lo que le cuesta el envío a Teqo, para la ganancia del pedido en el panel (nunca sale al comprador).
-        costo: envio.costo,
-        cotizado_en: new Date().toISOString(),
-      },
-      shipping_transport: envio.transporte,
-    })
-    .eq("id", resultado.id);
+  const { error: errorDetalle } = await supabase.from("orders").update(detalleDelEnvio(calculado)).eq("id", resultado.id);
   if (errorDetalle) console.error("[checkout] No se pudo guardar el detalle del envío:", errorDetalle.message);
 
   // El mail no se espera acá: quien llama lo deja corriendo después de responder. avisarAlComprador nunca tira.
@@ -422,6 +458,92 @@ export async function crearPedido(
     olvidarCarritoDe(supabase, pedido.comprador.email),
   ]).then(() => undefined);
   return { resultado, aviso };
+}
+
+/**
+ * Edita un pedido de la tienda pendiente de pago (solo desde el panel): recalcula todo como el checkout, libera lo que
+ * reservaba y reserva lo nuevo, reemplaza las líneas y cancela los enlaces de pago con el monto anterior. No manda mails.
+ */
+export async function editarPedido(
+  orderId: number,
+  pedido: PedidoDeLaTienda,
+  panel: OpcionesDelPanel,
+  mantenerEnvio = false,
+): Promise<{ id: number; numero: string; total: number; pagos_cancelados: number }> {
+  const supabase = getSupabaseAdmin();
+  const { data: actual, error: errorActual } = await supabase
+    .from("orders")
+    .select("id, status, origen, shipping_cost, envio_demora_dias_min, envio_demora_dias_max, envio_detalle")
+    .eq("id", orderId)
+    .maybeSingle();
+  if (errorActual) throw new Error(errorActual.message);
+  const fila = actual as {
+    id: number;
+    status: string;
+    origen: string | null;
+    shipping_cost: number | null;
+    envio_demora_dias_min: number | null;
+    envio_demora_dias_max: number | null;
+    envio_detalle: Record<string, unknown> | null;
+  } | null;
+  if (!fila || fila.origen !== "tienda") throw new Error("No existe esa compra de la tienda.");
+  if (fila.status !== "pendiente_pago") throw new Error(`Solo se edita un pedido pendiente de pago: este está "${fila.status}".`);
+
+  const { data: lineas, error: errorLineas } = await supabase.from("order_items").select("product_id, quantity").eq("order_id", orderId);
+  if (errorLineas) throw new Error(errorLineas.message);
+  const reservado = new Map<number, number>();
+  for (const l of (lineas ?? []) as Array<{ product_id: number | null; quantity: number }>) {
+    if (l.product_id !== null) reservado.set(l.product_id, (reservado.get(l.product_id) ?? 0) + Number(l.quantity));
+  }
+
+  // Mantener el envío: el mismo precio, transporte, plazo y datos para Zipnova (y la sucursal, si era retiro).
+  let opciones = panel;
+  let pedidoFinal = pedido;
+  if (mantenerEnvio) {
+    const detalle = fila.envio_detalle ?? {};
+    const forma = detalle.opcion === "sucursal" ? "sucursal" : "domicilio";
+    const sucursalId = Number(detalle.sucursal_id) || undefined;
+    const precio = Number(fila.shipping_cost ?? 0);
+    const previo: OpcionDeEnvio = {
+      id: forma,
+      forma,
+      precio,
+      gratis: precio <= 0,
+      demora_dias_min: fila.envio_demora_dias_min,
+      demora_dias_max: fila.envio_demora_dias_max,
+      entrega_estimada: (detalle.entrega_estimada as string | null | undefined) ?? null,
+      transporte: (detalle.transporte as string | null | undefined) ?? null,
+      sucursales: sucursalId ? [{ id: sucursalId, nombre: String(detalle.sucursal ?? ""), direccion: "", horario: null }] : undefined,
+      zipnova: (detalle.zipnova as OpcionDeEnvio["zipnova"] | undefined) ?? null,
+      costo: detalle.costo === null || detalle.costo === undefined ? null : Number(detalle.costo),
+    };
+    opciones = { ...panel, envioAMano: null, envioPrevio: previo };
+    pedidoFinal = { ...pedido, envio: { ...pedido.envio, opcion: forma, sucursal_id: sucursalId } };
+  }
+
+  const calculado = await calcularPedido(supabase, pedidoFinal, null, opciones, reservado);
+  const { data, error } = await supabase.rpc("tienda_editar_pedido", {
+    p_order_id: orderId,
+    p_items: calculado.items,
+    p_comprador: pedidoFinal.comprador,
+    p_direccion: direccionDelPedido(pedidoFinal.envio, calculado.forma),
+    p_medio_pago: pedidoFinal.medio_pago,
+    p_subtotal: calculado.subtotal,
+    p_envio_costo: calculado.costoEnvio,
+    p_envio_demora_min: calculado.envio.demora_dias_min,
+    p_envio_demora_max: calculado.envio.demora_dias_max,
+    p_descuento: calculado.descuento,
+    p_total: calculado.total,
+    p_notas: pedidoFinal.notas ?? null,
+  });
+  if (error) throw new Error(error.message);
+  const resultado = data as { id: number; numero: string; pagos_cancelados: number };
+  // Con el envío de antes, el detalle (transporte, sucursal, Zipnova) queda como estaba.
+  if (!mantenerEnvio) {
+    const { error: errorDetalle } = await supabase.from("orders").update(detalleDelEnvio(calculado)).eq("id", orderId);
+    if (errorDetalle) console.error("[checkout] No se pudo guardar el detalle del envío del pedido editado:", errorDetalle.message);
+  }
+  return { ...resultado, total: calculado.total };
 }
 
 /** El envío que eligió el comprador entre los que cotiza el servidor (nunca el precio que manda el navegador). */

@@ -4,6 +4,8 @@ import { pedidoDelPanelSchema } from "../../api/_shared/schemas";
 // ── Base falsa: lo justo para crearPedido ──────────────────────────────────
 const llamadas: { rpc: Array<{ nombre: string; args: Record<string, unknown> }>; mails: number } = { rpc: [], mails: 0 };
 let productos: Array<Record<string, unknown>> = [];
+let pedidoGuardado: Record<string, unknown> | null = null;
+let lineasGuardadas: Array<Record<string, unknown>> = [];
 
 function consulta(tabla: string) {
   const resultado = () => {
@@ -11,6 +13,8 @@ function consulta(tabla: string) {
     if (tabla === "products") return { data: productos, error: null };
     if (tabla === "tienda_configuracion") return { data: [{ clave: "redondeo_pesos", valor: 10 }], error: null };
     if (tabla === "product_suppliers") return { data: [], error: null };
+    if (tabla === "orders") return { data: pedidoGuardado, error: null };
+    if (tabla === "order_items") return { data: lineasGuardadas, error: null };
     return { data: null, error: null };
   };
   const cadena: Record<string, unknown> = {};
@@ -44,7 +48,7 @@ vi.mock("../../api/_tienda/envios.js", async (original) => ({
   opcionesDeEnvio: async () => [],
 }));
 
-const { crearPedido } = await import("../../api/_tienda/checkout");
+const { crearPedido, editarPedido } = await import("../../api/_tienda/checkout");
 
 const base = {
   items: [{ product_id: 3016, quantity: 1 }],
@@ -99,5 +103,57 @@ describe("pedido cargado desde el panel", () => {
     const { aviso } = await crearPedido(base, null, { envioAMano: 0, descuento: 0, avisarAlComprador: true });
     await aviso;
     expect(llamadas.mails).toBe(1);
+  });
+});
+
+describe("editar un pedido pendiente desde el panel", () => {
+  const opciones = { envioAMano: null, descuento: 0, avisarAlComprador: false };
+
+  beforeEach(() => {
+    llamadas.rpc = [];
+    llamadas.mails = 0;
+    // 2 de stock y 2 reservadas, las dos por este mismo pedido.
+    productos = [
+      { id: 3017, name: "RAM", name_custom: "Memoria", name_original: null, sku: null, active: true, publicado: false, stock: 2, stock_reserved: 2, precio_final_ars: 187850, iva_rate: 10.5, weight_kg: 0, cost_price: 102.72, supplier_multiplier: 1, category_id: 48 },
+    ];
+    lineasGuardadas = [{ product_id: 3017, quantity: 2 }];
+    pedidoGuardado = {
+      id: 7,
+      status: "pendiente_pago",
+      origen: "tienda",
+      shipping_cost: 9000,
+      envio_demora_dias_min: 3,
+      envio_demora_dias_max: 5,
+      envio_detalle: { opcion: "domicilio", transporte: "Andreani", zipnova: { id: 1 }, costo: 8000 },
+    };
+  });
+
+  const editado = { ...base, items: [{ product_id: 3017, quantity: 2 }] };
+
+  it("cuenta como disponible lo que ya reserva el mismo pedido y mantiene el envío", async () => {
+    const r = await editarPedido(7, editado, opciones, true);
+    const args = llamadas.rpc.find((c) => c.nombre === "tienda_editar_pedido")?.args ?? {};
+    expect(args.p_order_id).toBe(7);
+    // 187.850 con el 12 %: 210.390 cada una.
+    expect(args.p_subtotal).toBe(420780);
+    expect(args.p_envio_costo).toBe(9000);
+    expect(args.p_envio_demora_min).toBe(3);
+    expect(r.total).toBe(420780 + 9000);
+    expect(llamadas.mails).toBe(0);
+  });
+
+  it("no deja pedir más de lo que hay", async () => {
+    await expect(editarPedido(7, { ...base, items: [{ product_id: 3017, quantity: 3 }] }, opciones, true)).rejects.toThrow("stock suficiente");
+  });
+
+  it("no edita un pedido que ya no está pendiente de pago", async () => {
+    pedidoGuardado = { ...pedidoGuardado, status: "pagado" };
+    await expect(editarPedido(7, editado, opciones, true)).rejects.toThrow("pendiente de pago");
+  });
+
+  it("con el envío a mano usa ese precio", async () => {
+    await editarPedido(7, editado, { ...opciones, envioAMano: 0 }, false);
+    const args = llamadas.rpc.find((c) => c.nombre === "tienda_editar_pedido")?.args ?? {};
+    expect(args.p_envio_costo).toBe(0);
   });
 });

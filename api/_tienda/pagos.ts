@@ -8,7 +8,7 @@ import { avisarAlComprador, avisarDespues, esTipoDeAviso, estadoDelMail } from "
 import { cobroEnLinea, codigoDelAviso, codigoDelAvisoValido, medioConfigurado, type CobroEnLinea } from "../_shared/cobros.js";
 import { cuotasDeLaPreferencia, esDeMercadoPago, MEDIOS_DE_LA_TIENDA, NOMBRE_DEL_PROVEEDOR, proveedorDelMedio, type ProveedorDePago } from "../_shared/medios.js";
 import { listarCompradores } from "./compradores.js";
-import { crearPedido } from "./checkout.js";
+import { crearPedido, editarPedido } from "./checkout.js";
 import { pedidoDelPanelSchema } from "../_shared/schemas.js";
 import { waitUntil } from "@vercel/functions";
 import {
@@ -49,6 +49,10 @@ import {
  *                         avisar_al_comprador?}
  *                                               admin: carga un pedido de la tienda para un comprador sin cuenta (solo
  *                                               email); nace pendiente de pago, como uno del checkout
+ *   GET   ?recurso=pedido&order_id              admin: lo que hace falta para editar un pedido pendiente de pago
+ *   POST  ?recurso=editar {order_id, items, servicios?, comprador, envio, envio_a_mano?, medio_pago, descuento?, notas?}
+ *                                               admin: edita un pedido pendiente de pago; recalcula como el checkout,
+ *                                               rehace la reserva de stock y cancela los enlaces de pago anteriores
  *   POST  ?recurso=nb-comprar {order_id, envio_id, medio_de_pago_id, revisado?}
  *                                               admin: hace la compra a New Bytes con envío directo al comprador.
  *                                               Solo con NB_COMPRAS=prueba o produccion; nunca dos veces el mismo pedido
@@ -155,6 +159,13 @@ async function pedidoConToken(id: unknown, token: unknown): Promise<PedidoParaPa
   return pedido;
 }
 
+/** El total que tiene hoy el pedido; nulo si no se pudo leer. */
+async function totalDelPedidoDe(orderId: number): Promise<number | null> {
+  const { data, error } = await getSupabaseAdmin().from("orders").select("total").eq("id", orderId).maybeSingle();
+  if (error || !data) return null;
+  return Number((data as { total: number }).total);
+}
+
 async function registrarActividad(userId: string | null, accion: string, entidadId: string, metadata: Record<string, unknown>): Promise<void> {
   await getSupabaseAdmin().from("activity_logs").insert({ user_id: userId, action: accion, entity_type: "order", entity_id: entidadId, metadata });
 }
@@ -191,6 +202,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await vencer(req, res);
       case "cargar":
         return await cargarPedido(req, res);
+      case "pedido":
+        return await pedidoParaEditar(req, res);
+      case "editar":
+        return await editarPedidoPendiente(req, res);
       case "nb-preparar":
         return await prepararCompraNewBytes(req, res);
       case "nb-comprar":
@@ -218,7 +233,7 @@ async function cargarPedido(req: VercelRequest, res: VercelResponse) {
     const primero = parseado.error.issues[0];
     return fail(res, primero ? `Revisá ${primero.path.join(".") || "los datos"}: ${primero.message}` : "Datos incompletos", 400);
   }
-  const { envio_a_mano, descuento, avisar_al_comprador, comprador, ...resto } = parseado.data;
+  const { envio_a_mano, descuento, avisar_al_comprador, mantener_envio: _soloAlEditar, comprador, ...resto } = parseado.data;
   const avisar = avisar_al_comprador === true;
   try {
     const { resultado, aviso } = await crearPedido(
@@ -245,6 +260,101 @@ async function cargarPedido(req: VercelRequest, res: VercelResponse) {
   } catch (e: unknown) {
     const mensaje = e instanceof Error ? e.message : "No se pudo cargar el pedido.";
     console.error("[pagos:cargar]", mensaje);
+    return fail(res, mensaje, 409);
+  }
+}
+
+// ── Editar un pedido pendiente de pago ──────────────────────────────────────
+// Solo administradores y solo mientras nadie pagó: productos, cantidades, servicios, envío, descuento, medio de pago y
+// datos del comprador. El número del pedido y el enlace de la compra no cambian; el comprador ve el total nuevo.
+async function pedidoParaEditar(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== "GET") return methodNotAllowed(res, ["GET"]);
+  const { admin } = await quienPide(req);
+  if (!admin) return fail(res, "Solo para administradores", 403);
+  const orderId = Number(req.query.order_id);
+  if (!Number.isInteger(orderId)) return fail(res, "Falta el pedido.");
+  const supabase = getSupabaseAdmin();
+  const [{ data: pedido, error }, { data: lineas, error: errorLineas }] = await Promise.all([
+    supabase
+      .from("orders")
+      .select("id, order_number, status, origen, payment_method, comprador_nombre, comprador_email, comprador_telefono, comprador_documento, direccion_envio, envio_detalle, shipping_cost, discount_amount, coupon_id, notes, total")
+      .eq("id", orderId)
+      .maybeSingle(),
+    supabase.from("order_items").select("product_id, servicio_id, name, quantity, precio_final").eq("order_id", orderId),
+  ]);
+  if (error || errorLineas) throw new Error((error ?? errorLineas)?.message);
+  const p = pedido as Record<string, unknown> | null;
+  if (!p || p.origen !== "tienda") return fail(res, "No existe esa compra de la tienda.", 404);
+  if (p.status !== "pendiente_pago") return fail(res, `Solo se edita un pedido pendiente de pago: este está "${String(p.status)}".`, 409);
+  const filas = (lineas ?? []) as Array<{ product_id: number | null; servicio_id: string | null; name: string; quantity: number; precio_final: number | null }>;
+  const ids = filas.map((l) => l.product_id).filter((id): id is number => id !== null);
+  const { data: productos } = ids.length
+    ? await supabase.from("products").select("id, name, name_custom, precio_final_ars, stock, stock_reserved, publicado").in("id", ids)
+    : { data: [] };
+  const porId = new Map(((productos ?? []) as Array<Record<string, unknown>>).map((x) => [Number(x.id), x]));
+  const envioDetalle = (p.envio_detalle ?? {}) as Record<string, unknown>;
+  return ok(res, {
+    id: p.id,
+    numero: p.order_number,
+    medio_pago: p.payment_method,
+    comprador: { nombre: p.comprador_nombre, email: p.comprador_email, telefono: p.comprador_telefono, documento: p.comprador_documento },
+    direccion: p.direccion_envio,
+    envio: { costo: Number(p.shipping_cost ?? 0), transporte: envioDetalle.transporte ?? null, cotizado: Boolean(envioDetalle.zipnova) },
+    descuento: Number(p.discount_amount ?? 0),
+    con_cupon: Boolean(p.coupon_id),
+    notas: p.notes,
+    total: Number(p.total),
+    lineas: filas
+      .filter((l) => l.product_id !== null)
+      .map((l) => {
+        const x = porId.get(Number(l.product_id));
+        return {
+          id: Number(l.product_id),
+          nombre: (x?.name_custom as string | null)?.trim() || (x?.name as string | undefined) || l.name,
+          cantidad: Number(l.quantity),
+          precio_final_ars: x?.precio_final_ars === null || x?.precio_final_ars === undefined ? null : Number(x.precio_final_ars),
+          // Lo que reserva este mismo pedido cuenta como disponible al editarlo.
+          disponible: Math.max(Number(x?.stock ?? 0) - Number(x?.stock_reserved ?? 0), 0) + Number(l.quantity),
+          publicado: Boolean(x?.publicado),
+        };
+      }),
+    servicios: filas.filter((l) => l.servicio_id !== null).map((l) => l.servicio_id),
+  });
+}
+
+async function editarPedidoPendiente(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== "POST") return methodNotAllowed(res, ["POST"]);
+  const { admin, userId } = await quienPide(req);
+  if (!admin) return fail(res, "Solo para administradores", 403);
+  const cuerpo = (req.body ?? {}) as Record<string, unknown>;
+  const orderId = Number(cuerpo.order_id);
+  if (!Number.isInteger(orderId)) return fail(res, "Falta el pedido.");
+  const parseado = pedidoDelPanelSchema.safeParse(cuerpo);
+  if (!parseado.success) {
+    const primero = parseado.error.issues[0];
+    return fail(res, primero ? `Revisá ${primero.path.join(".") || "los datos"}: ${primero.message}` : "Datos incompletos", 400);
+  }
+  const { envio_a_mano, descuento, avisar_al_comprador: _sinMail, mantener_envio, comprador, ...resto } = parseado.data;
+  try {
+    const resultado = await editarPedido(
+      orderId,
+      { ...resto, comprador: { ...comprador, telefono: comprador.telefono ?? "", documento: comprador.documento ?? "" } },
+      { envioAMano: envio_a_mano ?? null, descuento: descuento ?? 0, avisarAlComprador: false },
+      mantener_envio === true,
+    );
+    await registrarActividad(userId, "editar_pedido_tienda", String(orderId), {
+      numero: resultado.numero,
+      total: resultado.total,
+      medio_pago: resto.medio_pago,
+      envio_a_mano: envio_a_mano ?? null,
+      mantener_envio: mantener_envio === true,
+      descuento: descuento ?? 0,
+      pagos_cancelados: resultado.pagos_cancelados,
+    });
+    return ok(res, resultado);
+  } catch (e: unknown) {
+    const mensaje = e instanceof Error ? e.message : "No se pudo editar el pedido.";
+    console.error("[pagos:editar]", mensaje);
     return fail(res, mensaje, 409);
   }
 }
@@ -380,7 +490,14 @@ async function aviso(req: VercelRequest, res: VercelResponse) {
     resultado = "ignorado_referencia";
   } else {
     const estadoNuevo = ESTADO_DEL_PAGO[pago.estado] ?? "pendiente";
-    const montoCoincide = pago.monto !== null && Math.abs(pago.monto - Number(fila.monto)) < 1 && (pago.moneda === null || pago.moneda === "ARS");
+    // También contra el total de hoy: un pedido editado después de armar el enlace tiene otro total.
+    const totalDelPedido = await totalDelPedidoDe(fila.order_id);
+    const montoCoincide =
+      pago.monto !== null &&
+      Math.abs(pago.monto - Number(fila.monto)) < 1 &&
+      totalDelPedido !== null &&
+      Math.abs(pago.monto - totalDelPedido) < 1 &&
+      (pago.moneda === null || pago.moneda === "ARS");
     const nota = !montoCoincide && pago.estado === "approved" ? "revisar: el monto o la moneda no coinciden con el pedido" : null;
     const yaAprobado = fila.estado === "aprobado";
     // Los intentos sobre el mismo enlace comparten esta fila. Si uno está en revisión o aprobado, el rechazo de otro no
@@ -517,7 +634,14 @@ async function avisoDeCobro(req: VercelRequest, res: VercelResponse) {
   if (yaVisto) return ok(res, { resultado: "repetido" });
 
   let resultado = "registrado";
-  const montoCoincide = estado.monto !== null && Math.abs(estado.monto - Number(fila.monto)) < 1 && (estado.moneda === null || estado.moneda === "ARS");
+  // También contra el total de hoy: un pedido editado después de armar el enlace tiene otro total.
+  const totalDelPedido = await totalDelPedidoDe(fila.order_id);
+  const montoCoincide =
+    estado.monto !== null &&
+    Math.abs(estado.monto - Number(fila.monto)) < 1 &&
+    totalDelPedido !== null &&
+    Math.abs(estado.monto - totalDelPedido) < 1 &&
+    (estado.moneda === null || estado.moneda === "ARS");
   const yaAprobado = fila.estado === "aprobado";
   // Un pago aprobado no vuelve atrás por un aviso posterior: un reintegro o un contracargo se revisa a mano.
   await supabase

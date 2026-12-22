@@ -170,8 +170,33 @@ export interface PedidoParaCargar {
   descuento?: number;
   notas?: string;
   avisar_al_comprador?: boolean;
+  /** Solo al editar: el envío queda como estaba. */
+  mantener_envio?: boolean;
 }
 
 /** El pedido queda pendiente de pago, a nombre del email; `enlace` es la página de la compra para mandarle al comprador. */
 export const cargarPedido = (pedido: PedidoParaCargar) =>
   llamarPagos<{ id: number; numero: string; enlace: string; mail: boolean }>("cargar", { method: "POST", body: pedido });
+
+// ── Editar un pedido pendiente de pago (solo administradores) ──
+
+export interface PedidoParaEditar {
+  id: number;
+  numero: string;
+  medio_pago: PedidoParaCargar["medio_pago"];
+  comprador: { nombre: string | null; email: string | null; telefono: string | null; documento: string | null };
+  direccion: Record<string, string | number | null> | null;
+  envio: { costo: number; transporte: string | null; cotizado: boolean };
+  descuento: number;
+  con_cupon: boolean;
+  notas: string | null;
+  total: number;
+  lineas: Array<{ id: number; nombre: string; cantidad: number; precio_final_ars: number | null; disponible: number; publicado: boolean }>;
+  servicios: string[];
+}
+
+export const leerPedidoParaEditar = (orderId: number) => llamarPagos<PedidoParaEditar>("pedido", { consulta: { order_id: orderId } });
+
+/** Recalcula como el checkout, rehace la reserva de stock y cancela los enlaces de pago armados con el monto anterior. */
+export const editarPedido = (orderId: number, pedido: Omit<PedidoParaCargar, "avisar_al_comprador">) =>
+  llamarPagos<{ id: number; numero: string; total: number; pagos_cancelados: number }>("editar", { method: "POST", body: { order_id: orderId, ...pedido } });

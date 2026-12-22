@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/lib/supabase";
-import { cargarPedido, leerConfiguracionDePagos, type ConfiguracionDePagos, type PedidoParaCargar } from "@/lib/api/pagos";
+import { cargarPedido, editarPedido, leerConfiguracionDePagos, leerPedidoParaEditar, type ConfiguracionDePagos, type PedidoParaCargar } from "@/lib/api/pagos";
 import { PROVINCIAS, cotizarEnvioADestino, formaDe, textoDeDemora, type OpcionDeEnvio } from "@/lib/tienda/envios";
 
 const formatoPesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 });
@@ -49,12 +49,27 @@ function precioDelServicio(s: Servicio, medio: Medio): number | null {
 }
 
 /**
+ * Con `pedidoId`, edita ese pedido pendiente de pago (Ventas › Pagos › Editar): arranca con lo que tiene y, al guardar,
+ * el servidor recalcula todo, rehace la reserva de stock y cancela los enlaces de pago armados con el monto anterior.
+ * El número y el enlace de la compra no cambian, y no sale ningún mail.
+ *
  * Ventas › Pagos › Cargar un pedido: para un comprador que arregló la compra por otro lado (WhatsApp, teléfono) y no
  * tiene cuenta. El pedido queda a su email, con los precios del checkout, y el panel muestra el enlace de la compra para
  * mandárselo: desde ahí ve los datos para transferir o paga con Mercado Pago. Puede llevar productos sin publicar.
  * Solo administradores; el servidor vuelve a calcular precios, envío y stock.
  */
-export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean; alCerrar: () => void; alCargar: () => void }) {
+export function CargarPedido({
+  abierto,
+  alCerrar,
+  alCargar,
+  pedidoId,
+}: {
+  abierto: boolean;
+  alCerrar: () => void;
+  alCargar: () => void;
+  pedidoId?: number;
+}) {
+  const editando = pedidoId !== undefined;
   const [configuracion, setConfiguracion] = useState<ConfiguracionDePagos | null>(null);
   const [servicios, setServicios] = useState<Servicio[]>([]);
   const [busqueda, setBusqueda] = useState("");
@@ -76,6 +91,12 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cargado, setCargado] = useState<{ numero: string; enlace: string; mail: boolean } | null>(null);
+  const [editado, setEditado] = useState<{ numero: string; total: number; pagos_cancelados: number } | null>(null);
+  const [leyendo, setLeyendo] = useState(false);
+  const [numero, setNumero] = useState<string | null>(null);
+  const [conCupon, setConCupon] = useState(false);
+  const [mantenerEnvio, setMantenerEnvio] = useState(false);
+  const [envioPrevio, setEnvioPrevio] = useState<{ costo: number; transporte: string | null } | null>(null);
 
   useEffect(() => {
     if (!abierto) return;
@@ -96,6 +117,33 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
     setAvisar(false);
     setError(null);
     setCargado(null);
+    setEditado(null);
+    setNumero(null);
+    setConCupon(false);
+    setMantenerEnvio(false);
+    setEnvioPrevio(null);
+    if (pedidoId !== undefined) {
+      setLeyendo(true);
+      leerPedidoParaEditar(pedidoId)
+        .then((p) => {
+          const d = p.direccion ?? {};
+          const texto = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+          setNumero(p.numero);
+          setLineas(p.lineas);
+          setServiciosElegidos(p.servicios);
+          setComprador({ nombre: texto(p.comprador.nombre), email: texto(p.comprador.email), telefono: texto(p.comprador.telefono), documento: texto(p.comprador.documento) });
+          setDireccion({ calle: texto(d.calle), numero: texto(d.numero), piso: texto(d.piso), codigo_postal: texto(d.codigo_postal), localidad: texto(d.localidad), provincia: texto(d.provincia) });
+          setMedio(p.medio_pago);
+          // Arranca con el envío que tenía (precio, transporte y datos para Zipnova); se puede volver a cotizar.
+          setMantenerEnvio(true);
+          setEnvioPrevio({ costo: p.envio.costo, transporte: p.envio.transporte });
+          setDescuento(p.descuento > 0 ? String(p.descuento) : "");
+          setConCupon(p.con_cupon);
+          setNotas(p.notas ?? "");
+        })
+        .catch((e: unknown) => setError(e instanceof Error ? e.message : "No se pudo leer el pedido."))
+        .finally(() => setLeyendo(false));
+    }
     leerConfiguracionDePagos()
       .then(setConfiguracion)
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "No se pudieron leer los medios de pago."));
@@ -104,7 +152,7 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
       .select("id, nombre, precios")
       .eq("activo", true)
       .then(({ data }) => setServicios((data ?? []) as Servicio[]));
-  }, [abierto]);
+  }, [abierto, pedidoId]);
 
   // Buscador: por nombre, SKU o número de producto, entre los activos (publicados o no).
   useEffect(() => {
@@ -152,7 +200,11 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
   }, [lineas, servicios, serviciosElegidos, medio, margen]);
 
   const opcion = opciones.find((o) => o.id === opcionId) ?? null;
-  const precioEnvio = envioAMano ? Math.max(Number(precioEnvioAMano) || 0, 0) : (opcion?.precio ?? null);
+  const precioEnvio = mantenerEnvio
+    ? (envioPrevio?.costo ?? 0)
+    : envioAMano
+      ? Math.max(Number(precioEnvioAMano) || 0, 0)
+      : (opcion?.precio ?? null);
   const montoDescuento = Math.min(Math.max(Number(descuento) || 0, 0), subtotal);
   const total = precioEnvio === null ? null : subtotal + precioEnvio - montoDescuento;
 
@@ -192,7 +244,7 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
     }
   }
 
-  const faltaSucursal = !envioAMano && opcion !== null && formaDe(opcion) === "sucursal" && !sucursalId;
+  const faltaSucursal = !mantenerEnvio && !envioAMano && opcion !== null && formaDe(opcion) === "sucursal" && !sucursalId;
   const listo =
     lineas.length > 0 &&
     comprador.nombre.trim().length >= 3 &&
@@ -202,16 +254,18 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
     /^\d{4}$/.test(direccion.codigo_postal.trim()) &&
     direccion.localidad.trim() !== "" &&
     direccion.provincia !== "" &&
-    (envioAMano || opcion !== null) &&
+    (mantenerEnvio || envioAMano || opcion !== null) &&
     !faltaSucursal &&
     !guardando &&
-    !cargado;
+    !leyendo &&
+    !cargado &&
+    !editado;
 
   async function guardar() {
     setGuardando(true);
     setError(null);
     try {
-      const resultado = await cargarPedido({
+      const datos = {
         items: lineas.map((l) => ({ product_id: l.id, quantity: l.cantidad })),
         servicios: serviciosElegidos.length > 0 ? serviciosElegidos : undefined,
         comprador: {
@@ -235,10 +289,17 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
         medio_pago: medio,
         descuento: montoDescuento > 0 ? montoDescuento : undefined,
         notas: notas.trim() || undefined,
-        avisar_al_comprador: avisar,
-      });
-      setCargado(resultado);
-      toast.success(`Pedido ${resultado.numero} cargado`);
+        mantener_envio: editando ? mantenerEnvio : undefined,
+      };
+      if (pedidoId !== undefined) {
+        const resultado = await editarPedido(pedidoId, datos);
+        setEditado(resultado);
+        toast.success(`Pedido ${resultado.numero} editado`);
+      } else {
+        const resultado = await cargarPedido({ ...datos, avisar_al_comprador: avisar });
+        setCargado(resultado);
+        toast.success(`Pedido ${resultado.numero} cargado`);
+      }
       alCargar();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "No se pudo cargar el pedido.");
@@ -268,13 +329,29 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
     <Dialog open={abierto} onOpenChange={(abrir) => !abrir && !guardando && alCerrar()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Cargar un pedido</DialogTitle>
+          <DialogTitle>{editando ? `Editar el pedido${numero ? ` ${numero}` : ""}` : "Cargar un pedido"}</DialogTitle>
           <DialogDescription>
-            Para un comprador sin cuenta: el pedido queda a su email, pendiente de pago, con los precios de la tienda. Se pueden sumar productos sin publicar.
+            {editando
+              ? "Solo mientras está pendiente de pago. Los precios se recalculan con los de hoy; el número y el enlace de la compra no cambian, y no se le manda ningún mail al comprador."
+              : "Para un comprador sin cuenta: el pedido queda a su email, pendiente de pago, con los precios de la tienda. Se pueden sumar productos sin publicar."}
           </DialogDescription>
         </DialogHeader>
 
-        {cargado ? (
+        {leyendo ? (
+          <p className="text-sm text-muted-foreground">Leyendo el pedido</p>
+        ) : editado ? (
+          <div className="space-y-2 text-sm">
+            <p className="font-bold">
+              Pedido {editado.numero} editado. Total nuevo: {formatoPesos.format(editado.total)}.
+            </p>
+            <p className="text-muted-foreground">
+              {editado.pagos_cancelados > 0
+                ? "El enlace de pago que tenía quedó sin efecto: desde la página de la compra se arma uno nuevo con el total nuevo."
+                : "El enlace de la compra es el mismo; ahí el comprador ve el total nuevo."}{" "}
+              No se le mandó ningún mail.
+            </p>
+          </div>
+        ) : cargado ? (
           <div className="space-y-3 text-sm">
             <p className="font-bold">Pedido {cargado.numero} cargado.</p>
             <p>Mandale este enlace al comprador: ahí ve su compra y los datos para transferir, o paga con Mercado Pago.</p>
@@ -398,6 +475,17 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
                 </div>
               </div>
 
+              {editando && envioPrevio && (
+                <div className="flex items-center gap-2">
+                  <Checkbox id="cp-mantener-envio" checked={mantenerEnvio} onCheckedChange={(v) => setMantenerEnvio(v === true)} />
+                  <Label htmlFor="cp-mantener-envio" className="font-normal">
+                    Mantener el envío que tenía: {envioPrevio.costo > 0 ? formatoPesos.format(envioPrevio.costo) : "sin cargo"}
+                    {envioPrevio.transporte ? ` · ${envioPrevio.transporte}` : ""}. Si cambiás la dirección o los productos, conviene volver a cotizar.
+                  </Label>
+                </div>
+              )}
+              {!mantenerEnvio && (
+              <>
               <div className="flex items-center gap-2">
                 <Checkbox id="cp-envio-a-mano" checked={envioAMano} onCheckedChange={(v) => setEnvioAMano(v === true)} />
                 <Label htmlFor="cp-envio-a-mano" className="font-normal">
@@ -446,6 +534,8 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
                   )}
                 </div>
               )}
+              </>
+              )}
             </section>
 
             <section className="space-y-2">
@@ -467,12 +557,17 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
                 <Label htmlFor="cp-notas">Notas del pedido (opcional)</Label>
                 <Textarea id="cp-notas" value={notas} maxLength={300} onChange={(e) => setNotas(e.target.value)} />
               </div>
+              {conCupon && (
+                <p className="text-xs text-muted-foreground">El pedido tiene un cupón: el descuento de arriba ya lo incluye y es el que queda.</p>
+              )}
+              {!editando && (
               <div className="flex items-start gap-2">
                 <Checkbox id="cp-avisar" checked={avisar} onCheckedChange={(v) => setAvisar(v === true)} />
                 <Label htmlFor="cp-avisar" className="font-normal">
                   Mandarle al comprador el mail de compra recibida, con el enlace para pagar
                 </Label>
               </div>
+              )}
             </section>
 
             <section className="space-y-0.5 tabular-nums">
@@ -507,11 +602,11 @@ export function CargarPedido({ abierto, alCerrar, alCargar }: { abierto: boolean
 
         <DialogFooter>
           <Button type="button" variant="outline" onClick={alCerrar} disabled={guardando}>
-            {cargado ? "Cerrar" : "Cancelar"}
+            {cargado || editado ? "Cerrar" : "Cancelar"}
           </Button>
-          {!cargado && (
+          {!cargado && !editado && (
             <Button type="button" onClick={guardar} disabled={!listo}>
-              {guardando ? "Cargando" : "Cargar el pedido"}
+              {guardando ? "Guardando" : editando ? "Guardar los cambios" : "Cargar el pedido"}
             </Button>
           )}
         </DialogFooter>
