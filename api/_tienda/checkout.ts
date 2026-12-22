@@ -200,7 +200,15 @@ export interface OpcionesDelPanel {
   avisarAlComprador: boolean;
 }
 
+/** Un producto de un pedido del panel que no tiene stock suficiente en lo que informa el mayorista. */
+export interface Faltante {
+  nombre: string;
+  cantidad: number;
+  disponible: number;
+}
+
 interface PedidoCalculado {
+  faltantes: Faltante[];
   items: Array<Record<string, unknown>>;
   lineasDelEmail: Array<{ nombre: string; cantidad: number; precioFinal: number }>;
   subtotal: number;
@@ -262,6 +270,7 @@ async function calcularPedido(
   // normaliza. Se pasa a pesos con el dólar vigente.
 
   const items: Array<Record<string, unknown>> = [];
+  const faltantes: Faltante[] = [];
   const lineasDelEmail: Array<{ nombre: string; cantidad: number; precioFinal: number }> = [];
   let subtotal = 0;
   // Lo que suma cada categoría: un cupón puede valer solo para algunas.
@@ -274,7 +283,11 @@ async function calcularPedido(
     if (p.precio_final_ars === null) throw new Error(`"${nombreDe(p)}" no tiene precio todavía. Sacalo del carrito para seguir.`);
     // Al editar un pedido, lo que ya reserva ese mismo pedido cuenta como disponible.
     const disponible = p.stock - (p.stock_reserved ?? 0) + (reservadoPorElPedido.get(p.id) ?? 0);
-    if (cantidad > disponible) throw new Error(`No queda stock suficiente de "${nombreDe(p)}": quedan ${Math.max(disponible, 0)} unidades.`);
+    if (cantidad > disponible) {
+      // Desde el panel se vende igual (Nico le compra al mayorista al entrar el pedido): queda anotado para avisarle.
+      if (!panel) throw new Error(`No queda stock suficiente de "${nombreDe(p)}": quedan ${Math.max(disponible, 0)} unidades.`);
+      faltantes.push({ nombre: nombreDe(p), cantidad, disponible: Math.max(disponible, 0) });
+    }
 
     const precioFinal = conMargenDelMedio(Number(p.precio_final_ars));
     const iva = p.iva_rate ?? 21;
@@ -399,7 +412,7 @@ async function calcularPedido(
   if (panel && panel.descuento > 0) descuento = aDosDecimales(Math.min(descuento + panel.descuento, subtotal));
 
   const total = aDosDecimales(subtotal + costoEnvio - descuento);
-  return { items, lineasDelEmail, subtotal, envio, forma, sucursal, costoEnvio, descuento, cuponId, total };
+  return { items, lineasDelEmail, subtotal, envio, forma, sucursal, costoEnvio, descuento, cuponId, total, faltantes };
 }
 
 /** Lo que se eligió y lo que hace falta para crear el envío en Zipnova desde el panel. */
@@ -426,12 +439,13 @@ export async function crearPedido(
   pedido: PedidoDeLaTienda,
   usuario: UsuarioDeLaSesion | null,
   panel: OpcionesDelPanel | null = null,
-): Promise<{ resultado: { id: number; numero: string; token: string }; aviso: Promise<void> }> {
+): Promise<{ resultado: { id: number; numero: string; token: string }; aviso: Promise<void>; faltantes: Faltante[] }> {
   const supabase = getSupabaseAdmin();
   const calculado = await calcularPedido(supabase, pedido, usuario, panel);
   const { items, lineasDelEmail, subtotal, envio, forma, costoEnvio, descuento, cuponId, total } = calculado;
 
-  const { data: creado, error: errorCreacion } = await supabase.rpc("tienda_crear_pedido", {
+  // El panel usa su propia función: la misma, sin el freno de stock (migración 166).
+  const { data: creado, error: errorCreacion } = await supabase.rpc(panel ? "tienda_crear_pedido_panel" : "tienda_crear_pedido", {
     p_items: items,
     p_comprador: pedido.comprador,
     // La dirección guarda la forma ("domicilio" o "sucursal"), como envio_detalle; el precio visto no se guarda.
@@ -457,7 +471,7 @@ export async function crearPedido(
     panel && !panel.avisarAlComprador ? Promise.resolve() : avisarAlComprador(pedido, resultado, { lineasDelEmail, subtotal, envio: costoEnvio, descuento, total }),
     olvidarCarritoDe(supabase, pedido.comprador.email),
   ]).then(() => undefined);
-  return { resultado, aviso };
+  return { resultado, aviso, faltantes: calculado.faltantes };
 }
 
 /**
@@ -469,7 +483,7 @@ export async function editarPedido(
   pedido: PedidoDeLaTienda,
   panel: OpcionesDelPanel,
   mantenerEnvio = false,
-): Promise<{ id: number; numero: string; total: number; pagos_cancelados: number }> {
+): Promise<{ id: number; numero: string; total: number; pagos_cancelados: number; faltantes: Faltante[] }> {
   const supabase = getSupabaseAdmin();
   const { data: actual, error: errorActual } = await supabase
     .from("orders")
@@ -543,7 +557,7 @@ export async function editarPedido(
     const { error: errorDetalle } = await supabase.from("orders").update(detalleDelEnvio(calculado)).eq("id", orderId);
     if (errorDetalle) console.error("[checkout] No se pudo guardar el detalle del envío del pedido editado:", errorDetalle.message);
   }
-  return { ...resultado, total: calculado.total };
+  return { ...resultado, total: calculado.total, faltantes: calculado.faltantes };
 }
 
 /** El envío que eligió el comprador entre los que cotiza el servidor (nunca el precio que manda el navegador). */

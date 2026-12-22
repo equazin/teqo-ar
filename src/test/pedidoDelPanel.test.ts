@@ -84,7 +84,7 @@ describe("pedido cargado desde el panel", () => {
     const { resultado, aviso } = await crearPedido(base, null, { envioAMano: 5000, descuento: 1080, avisarAlComprador: false });
     await aviso;
     expect(resultado.numero).toBe("ORD-0099");
-    const args = llamadas.rpc.find((c) => c.nombre === "tienda_crear_pedido")?.args ?? {};
+    const args = llamadas.rpc.find((c) => c.nombre === "tienda_crear_pedido_panel")?.args ?? {};
     // 344.710 con el 12 % de transferencia, redondeado a 10: 386.080.
     expect(args.p_subtotal).toBe(386080);
     expect(args.p_envio_costo).toBe(5000);
@@ -95,8 +95,23 @@ describe("pedido cargado desde el panel", () => {
 
   it("el descuento nunca pasa del subtotal", async () => {
     await crearPedido(base, null, { envioAMano: 0, descuento: 10_000_000, avisarAlComprador: false });
-    const args = llamadas.rpc.find((c) => c.nombre === "tienda_crear_pedido")?.args ?? {};
+    const args = llamadas.rpc.find((c) => c.nombre === "tienda_crear_pedido_panel")?.args ?? {};
     expect(args.p_total).toBe(0);
+  });
+
+  it("el panel carga un producto sin stock, con su propia función, y avisa qué falta", async () => {
+    productos = [{ ...productos[0], stock: 0 }];
+    const { resultado, faltantes } = await crearPedido({ ...base, items: [{ product_id: 3016, quantity: 2 }] }, null, { envioAMano: 0, descuento: 0, avisarAlComprador: false });
+    expect(resultado.numero).toBe("ORD-0099");
+    expect(llamadas.rpc.map((c) => c.nombre)).toContain("tienda_crear_pedido_panel");
+    expect(llamadas.rpc.map((c) => c.nombre)).not.toContain("tienda_crear_pedido");
+    expect(faltantes).toEqual([{ nombre: "Procesador", cantidad: 2, disponible: 0 }]);
+  });
+
+  it("la tienda pública sigue sin vender lo que no tiene stock", async () => {
+    productos = [{ ...productos[0], stock: 0, publicado: true }];
+    await expect(crearPedido(base, null)).rejects.toThrow("stock suficiente");
+    expect(llamadas.rpc.map((c) => c.nombre)).not.toContain("tienda_crear_pedido_panel");
   });
 
   it("si se pide, sale el mail de compra recibida", async () => {
@@ -142,8 +157,11 @@ describe("editar un pedido pendiente desde el panel", () => {
     expect(llamadas.mails).toBe(0);
   });
 
-  it("no deja pedir más de lo que hay", async () => {
-    await expect(editarPedido(7, { ...base, items: [{ product_id: 3017, quantity: 3 }] }, opciones, true)).rejects.toThrow("stock suficiente");
+  it("deja pedir más de lo que hay y avisa qué falta", async () => {
+    const r = await editarPedido(7, { ...base, items: [{ product_id: 3017, quantity: 3 }] }, opciones, true);
+    expect(r.faltantes).toEqual([{ nombre: "Memoria", cantidad: 3, disponible: 2 }]);
+    const args = llamadas.rpc.find((c) => c.nombre === "tienda_editar_pedido")?.args ?? {};
+    expect(args.p_subtotal).toBe(210390 * 3);
   });
 
   it("no edita un pedido que ya no está pendiente de pago", async () => {

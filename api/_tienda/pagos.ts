@@ -240,7 +240,7 @@ async function cargarPedido(req: VercelRequest, res: VercelResponse) {
   const { envio_a_mano, descuento, avisar_al_comprador, mantener_envio: _soloAlEditar, comprador, ...resto } = parseado.data;
   const avisar = avisar_al_comprador === true;
   try {
-    const { resultado, aviso } = await crearPedido(
+    const { resultado, aviso, faltantes } = await crearPedido(
       { ...resto, comprador: { ...comprador, telefono: comprador.telefono ?? "", documento: comprador.documento ?? "" } },
       null,
       { envioAMano: envio_a_mano ?? null, descuento: descuento ?? 0, avisarAlComprador: avisar },
@@ -252,6 +252,7 @@ async function cargarPedido(req: VercelRequest, res: VercelResponse) {
       envio_a_mano: envio_a_mano ?? null,
       descuento: descuento ?? 0,
       aviso_al_comprador: avisar,
+      sin_stock: faltantes,
     });
     // Sin VITE_SITE_URL el enlace queda relativo: el pedido ya está creado y no se tira por eso.
     let base = "";
@@ -260,7 +261,7 @@ async function cargarPedido(req: VercelRequest, res: VercelResponse) {
     } catch {
       base = "";
     }
-    return ok(res, { id: resultado.id, numero: resultado.numero, enlace: `${base}/compra/${resultado.id}?t=${resultado.token}`, mail: avisar }, 201);
+    return ok(res, { id: resultado.id, numero: resultado.numero, enlace: `${base}/compra/${resultado.id}?t=${resultado.token}`, mail: avisar, faltantes }, 201);
   } catch (e: unknown) {
     const mensaje = e instanceof Error ? e.message : "No se pudo cargar el pedido.";
     console.error("[pagos:cargar]", mensaje);
@@ -354,6 +355,7 @@ async function editarPedidoPendiente(req: VercelRequest, res: VercelResponse) {
       mantener_envio: mantener_envio === true,
       descuento: descuento ?? 0,
       pagos_cancelados: resultado.pagos_cancelados,
+      sin_stock: resultado.faltantes,
     });
     return ok(res, resultado);
   } catch (e: unknown) {

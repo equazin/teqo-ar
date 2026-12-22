@@ -149,6 +149,13 @@ export const comprarANewBytes = (datos: { order_id: number; envio_id: number; me
 
 // ── Pedido cargado desde el panel (solo administradores) ──
 
+/** Un producto que se vendió desde el panel sin stock suficiente en lo que informa el mayorista. */
+export interface FaltanteDeStock {
+  nombre: string;
+  cantidad: number;
+  disponible: number;
+}
+
 export interface PedidoParaCargar {
   items: Array<{ product_id: number; quantity: number }>;
   servicios?: string[];
@@ -176,7 +183,7 @@ export interface PedidoParaCargar {
 
 /** El pedido queda pendiente de pago, a nombre del email; `enlace` es la página de la compra para mandarle al comprador. */
 export const cargarPedido = (pedido: PedidoParaCargar) =>
-  llamarPagos<{ id: number; numero: string; enlace: string; mail: boolean }>("cargar", { method: "POST", body: pedido });
+  llamarPagos<{ id: number; numero: string; enlace: string; mail: boolean; faltantes?: FaltanteDeStock[] }>("cargar", { method: "POST", body: pedido });
 
 // ── Editar un pedido pendiente de pago (solo administradores) ──
 
@@ -199,4 +206,4 @@ export const leerPedidoParaEditar = (orderId: number) => llamarPagos<PedidoParaE
 
 /** Recalcula como el checkout, rehace la reserva de stock y cancela los enlaces de pago armados con el monto anterior. */
 export const editarPedido = (orderId: number, pedido: Omit<PedidoParaCargar, "avisar_al_comprador">) =>
-  llamarPagos<{ id: number; numero: string; total: number; pagos_cancelados: number }>("editar", { method: "POST", body: { order_id: orderId, ...pedido } });
+  llamarPagos<{ id: number; numero: string; total: number; pagos_cancelados: number; faltantes?: FaltanteDeStock[] }>("editar", { method: "POST", body: { order_id: orderId, ...pedido } });

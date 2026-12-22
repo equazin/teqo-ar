@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/lib/supabase";
-import { cargarPedido, editarPedido, leerConfiguracionDePagos, leerPedidoParaEditar, type ConfiguracionDePagos, type PedidoParaCargar } from "@/lib/api/pagos";
+import { cargarPedido, editarPedido, leerConfiguracionDePagos, leerPedidoParaEditar, type ConfiguracionDePagos, type FaltanteDeStock, type PedidoParaCargar } from "@/lib/api/pagos";
 import { descargarPdfDelPedido } from "@/lib/panel/pdfDelPedido";
 import { PROVINCIAS, cotizarEnvioADestino, formaDe, textoDeDemora, type OpcionDeEnvio } from "@/lib/tienda/envios";
 
@@ -91,8 +91,8 @@ export function CargarPedido({
   const [avisar, setAvisar] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [cargado, setCargado] = useState<{ id: number; numero: string; enlace: string; mail: boolean } | null>(null);
-  const [editado, setEditado] = useState<{ numero: string; total: number; pagos_cancelados: number } | null>(null);
+  const [cargado, setCargado] = useState<{ id: number; numero: string; enlace: string; mail: boolean; faltantes?: FaltanteDeStock[] } | null>(null);
+  const [editado, setEditado] = useState<{ numero: string; total: number; pagos_cancelados: number; faltantes?: FaltanteDeStock[] } | null>(null);
   const [leyendo, setLeyendo] = useState(false);
   const [numero, setNumero] = useState<string | null>(null);
   const [conCupon, setConCupon] = useState(false);
@@ -351,6 +351,13 @@ export function CargarPedido({
                 : "El enlace de la compra es el mismo; ahí el comprador ve el total nuevo."}{" "}
               No se le mandó ningún mail.
             </p>
+            {(editado?.faltantes?.length ?? 0) > 0 && (
+              <Alert>
+                <AlertDescription>
+                  Sin stock suficiente: {editado?.faltantes?.map((f) => `${f.nombre} (pediste ${f.cantidad}, hay ${f.disponible})`).join("; ")}. Pedíselo al mayorista.
+                </AlertDescription>
+              </Alert>
+            )}
           </div>
         ) : cargado ? (
           <div className="space-y-3 text-sm">
@@ -372,6 +379,13 @@ export function CargarPedido({
             <p className="text-muted-foreground">
               {cargado.mail ? "El mail de compra recibida está saliendo al comprador." : "No se le mandó ningún mail al comprador."}
             </p>
+            {(cargado?.faltantes?.length ?? 0) > 0 && (
+              <Alert>
+                <AlertDescription>
+                  Sin stock suficiente: {cargado?.faltantes?.map((f) => `${f.nombre} (pediste ${f.cantidad}, hay ${f.disponible})`).join("; ")}. Pedíselo al mayorista.
+                </AlertDescription>
+              </Alert>
+            )}
           </div>
         ) : (
           <div className="space-y-5 text-sm">
@@ -403,7 +417,7 @@ export function CargarPedido({
                       <span className="min-w-0 flex-1">
                         {l.nombre}
                         {l.publicado ? "" : <span className="text-muted-foreground"> · sin publicar</span>}
-                        {l.cantidad > l.disponible ? <span className="text-danger"> · quedan {l.disponible}</span> : null}
+                        {l.cantidad > l.disponible ? <span className="text-danger"> · sin stock suficiente (hay {l.disponible})</span> : null}
                       </span>
                       <Input
                         type="number"
@@ -426,6 +440,11 @@ export function CargarPedido({
                     </li>
                   ))}
                 </ul>
+              )}
+              {lineas.some((l) => l.cantidad > l.disponible) && (
+                <p className="text-xs text-danger">
+                  Hay productos sin stock suficiente en lo que informa el mayorista. Se puede cargar igual: acordate de pedírselos al cargar la compra.
+                </p>
               )}
               {servicios.length > 0 && (
                 <div className="space-y-1">
