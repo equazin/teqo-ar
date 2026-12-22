@@ -14,6 +14,7 @@ import {
   pedirOpinionHTML,
   seguimientoCargadoHTML,
 } from "./plantillas.js";
+import { esFecha, hoyEnArgentina } from "./preventa.js";
 import { getSupabaseAdmin } from "./supabaseServer.js";
 import { esCobroEnLinea, NOMBRE_DEL_PROVEEDOR, nombreDelMedio, proveedorDelMedio } from "./medios.js";
 
@@ -111,6 +112,8 @@ interface PedidoParaAvisar {
   shipping_provider: string | null;
   envio_demora_dias_min: number | null;
   envio_demora_dias_max: number | null;
+  /** Si la compra lleva productos en preventa: desde qué fecha se despacha. */
+  preventa_fecha: string | null;
   pagado_en: string | null;
   shipping_transport: string | null;
   envio_seguimiento_url: string | null;
@@ -256,7 +259,7 @@ export async function avisarAlComprador(orderId: number, tipo: TipoDeAviso, extr
     const supabase = getSupabaseAdmin();
     const { data } = await supabase
       .from("orders")
-      .select("id, order_number, status, origen, total, comprador_email, comprador_nombre, token_acceso, tracking_number, shipping_provider, envio_demora_dias_min, envio_demora_dias_max, pagado_en, shipping_transport, envio_seguimiento_url, envio_detalle, payment_method, shipping_address, created_at, products")
+      .select("id, order_number, status, origen, total, comprador_email, comprador_nombre, token_acceso, tracking_number, shipping_provider, envio_demora_dias_min, envio_demora_dias_max, preventa_fecha, pagado_en, shipping_transport, envio_seguimiento_url, envio_detalle, payment_method, shipping_address, created_at, products")
       .eq("id", orderId)
       .maybeSingle();
     const pedido = data as PedidoParaAvisar | null;
@@ -309,7 +312,15 @@ export async function avisarAlComprador(orderId: number, tipo: TipoDeAviso, extr
     let html: string;
     switch (tipo) {
       case "pago_acreditado":
-        html = pagoAcreditadoHTML({ numero: pedido.order_number, nombre, total: Number(pedido.total), demora, enlace });
+        // La fecha de la preventa va solo si todavía no llegó: después, la compra se prepara como cualquier otra.
+        html = pagoAcreditadoHTML({
+          numero: pedido.order_number,
+          nombre,
+          total: Number(pedido.total),
+          demora,
+          enlace,
+          preventaFecha: esFecha(pedido.preventa_fecha) && pedido.preventa_fecha >= hoyEnArgentina() ? pedido.preventa_fecha : null,
+        });
         break;
       case "seguimiento":
         html = seguimientoCargadoHTML({

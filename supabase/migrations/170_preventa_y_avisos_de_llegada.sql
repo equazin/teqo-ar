@@ -280,6 +280,45 @@ BEGIN
 END;
 $$;
 
+-- La compra de la tienda entra por acá: crea el pedido y, si quedó en preventa sin que el comprador haya aceptado
+-- esa fecha (o una posterior), falla y no queda nada creado: ni el pedido, ni la reserva, ni el uso del cupón.
+-- Cubre el caso de quien compra la última unidad a la vez que otro: su pedido pasaría a preventa sin haberlo visto.
+CREATE OR REPLACE FUNCTION public.tienda_crear_pedido_aceptando(
+  p_preventa_aceptada date,
+  p_items jsonb,
+  p_comprador jsonb,
+  p_direccion jsonb,
+  p_medio_pago text,
+  p_subtotal numeric,
+  p_envio_costo numeric,
+  p_envio_demora_min integer,
+  p_envio_demora_max integer,
+  p_descuento numeric,
+  p_cupon_id uuid,
+  p_total numeric,
+  p_notas text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public', 'extensions'
+AS $$
+DECLARE
+  v_creado jsonb;
+  v_fecha  date;
+BEGIN
+  v_creado := public.tienda_crear_pedido(p_items, p_comprador, p_direccion, p_medio_pago, p_subtotal, p_envio_costo,
+                                         p_envio_demora_min, p_envio_demora_max, p_descuento, p_cupon_id, p_total, p_notas);
+  v_fecha := (v_creado ->> 'preventa_fecha')::date;
+  IF v_fecha IS NOT NULL AND (p_preventa_aceptada IS NULL OR p_preventa_aceptada < v_fecha) THEN
+    RAISE EXCEPTION 'PREVENTA_SIN_ACEPTAR:%', to_char(v_fecha, 'YYYY-MM-DD');
+  END IF;
+  RETURN v_creado;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.tienda_crear_pedido_aceptando(date, jsonb, jsonb, jsonb, text, numeric, numeric, integer, integer, numeric, uuid, numeric, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.tienda_crear_pedido_aceptando(date, jsonb, jsonb, jsonb, text, numeric, numeric, integer, integer, numeric, uuid, numeric, text) TO service_role;
+
 -- ── 6. La vista pública ──────────────────────────────────────────────────────
 -- Tres columnas al final (las anteriores no se tocan):
 --   preventa        se puede comprar en preventa ahora

@@ -4,6 +4,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { fail, methodNotAllowed, ok } from "../_shared/http.js";
 import { createMailerTransport, getDefaultFromEmail, registroDelEnvio, sanitizeHeaderText } from "../_shared/mailer.js";
 import { compraRecibidaHTML } from "../_shared/plantillas.js";
+import { aceptaLaFecha, esFecha, evaluarLinea, fechaDelPedido, fechaLarga, type PreventaDisponible } from "../_shared/preventa.js";
 import { pedidoDeLaTiendaSchema, type PedidoDeLaTienda } from "../_shared/schemas.js";
 import { getSupabaseAdmin } from "../_shared/supabaseServer.js";
 import { medioConfigurado } from "../_shared/cobros.js";
@@ -23,7 +24,19 @@ import {
  * POST /api/checkout · crea el pedido de un invitado.
  * Los precios, el envío, el cupón y el stock se resuelven acá, nunca con lo que manda el navegador.
  * El pedido nace pendiente de pago; solo la función de pagos lo marca pagado.
+ * Un producto sin stock se vende solo si está en preventa (migración 170), y con la fecha de despacho aceptada.
  */
+
+/**
+ * El pedido lleva productos en preventa y el comprador no aceptó esa fecha (o aceptó una anterior): no se crea nada.
+ * La tienda recibe la fecha, se la muestra y le pide que confirme.
+ */
+export class PreventaSinAceptar extends Error {
+  constructor(readonly fecha: string) {
+    super(`Este pedido tiene productos en preventa: se despacha desde el ${fechaLarga(fecha)}. Confirmá esa fecha para seguir.`);
+    this.name = "PreventaSinAceptar";
+  }
+}
 
 export const config = { maxDuration: 30 };
 
@@ -176,8 +189,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     waitUntil(aviso);
     return ok(res, resultado, 201);
   } catch (e: unknown) {
+    if (e instanceof PreventaSinAceptar) return fail(res, e.message, 409, { preventa_fecha: e.fecha });
     const mensaje = e instanceof Error ? e.message : "No se pudo crear el pedido.";
-    const esDelCliente = /stock|carrito|cupón|cupon|envío|envio|precio/i.test(mensaje);
+    const esDelCliente = /stock|carrito|cupón|cupon|envío|envio|precio|preventa/i.test(mensaje);
     console.error("[checkout]", mensaje);
     return fail(res, esDelCliente ? mensaje : "No se pudo crear el pedido. Probá de nuevo en un momento.", esDelCliente ? 409 : 500);
   }
@@ -219,6 +233,8 @@ interface PedidoCalculado {
   descuento: number;
   cuponId: string | null;
   total: number;
+  /** Desde qué fecha se despacha si lleva productos en preventa (la más lejana de sus líneas), o null. */
+  preventaFecha: string | null;
 }
 
 /**
@@ -239,13 +255,15 @@ async function calcularPedido(
   const ids = [...cantidades.keys()];
 
   // Todo lo que hace falta leer para armar el pedido, en una sola ida a la base.
-  const [{ data: medio }, { data: productosCrudos, error: errorProductos }, { data: dolarCrudo }, { data: configuracion }, { data: proveedoresCrudos }] = await Promise.all([
+  const [{ data: medio }, { data: productosCrudos, error: errorProductos }, { data: dolarCrudo }, { data: configuracion }, { data: proveedoresCrudos }, { data: preventasCrudas, error: errorPreventas }] = await Promise.all([
     supabase.from("medios_de_pago").select("id, activo, margen_porcentaje").eq("id", pedido.medio_pago).maybeSingle(),
     supabase.from("products").select("id, name, name_custom, name_original, sku, active, publicado, stock, stock_reserved, precio_final_ars, iva_rate, weight_kg, cost_price, supplier_multiplier, category_id").in("id", ids),
     supabase.rpc("dolar_vigente"),
     supabase.from("tienda_configuracion").select("clave, valor").in("clave", ["peso_por_defecto_kg", "redondeo_pesos"]),
     // El proveedor de cada producto (el preferido) queda en la línea del pedido: el panel muestra a quién comprarle.
     supabase.from("product_suppliers").select("product_id, supplier_id, is_preferred, active, cost_price, suppliers(name)").in("product_id", ids),
+    // Los que hoy se venden en preventa: cuántas unidades quedan y desde cuándo se despachan.
+    supabase.rpc("tienda_preventa_de", { p_ids: ids }),
   ]);
   const medioLeido = medio as { activo?: boolean; margen_porcentaje?: number | string | null } | null;
   // Un medio activo cobra solo si tiene sus credenciales cargadas (Mercado Pago, Mobbex u Openpay).
@@ -258,6 +276,11 @@ async function calcularPedido(
   if (errorProductos) throw new Error(`No se pudieron leer los productos: ${errorProductos.message}`);
   const productos = new Map<number, ProductoParaVender>();
   for (const p of (productosCrudos ?? []) as ProductoParaVender[]) productos.set(p.id, p);
+  if (errorPreventas) throw new Error(`No se pudo leer la preventa de los productos: ${errorPreventas.message}`);
+  const preventaDe = new Map<number, PreventaDisponible>();
+  for (const fila of (Array.isArray(preventasCrudas) ? preventasCrudas : []) as Array<{ id: number; disponible: number; fecha: string }>) {
+    if (esFecha(fila.fecha) && Number(fila.disponible) > 0) preventaDe.set(Number(fila.id), { disponible: Number(fila.disponible), fecha: fila.fecha });
+  }
 
   const proveedorDe = elegirProveedores(
     (proveedoresCrudos ?? []) as Array<FilaDeProveedor>,
@@ -275,18 +298,32 @@ async function calcularPedido(
   let subtotal = 0;
   // Lo que suma cada categoría: un cupón puede valer solo para algunas.
   const subtotalPorCategoria = new Map<number, number>();
+  const fechasDePreventa: string[] = [];
 
   for (const [productoId, cantidad] of cantidades) {
     const p = productos.get(productoId);
     // Desde el panel se puede vender lo que todavía no se publicó (por ejemplo, sin foto); nunca lo inactivo.
     if (!p || !p.active || (!p.publicado && !panel)) throw new Error("Un producto del carrito ya no está en la tienda.");
     if (p.precio_final_ars === null) throw new Error(`"${nombreDe(p)}" no tiene precio todavía. Sacalo del carrito para seguir.`);
-    // Al editar un pedido, lo que ya reserva ese mismo pedido cuenta como disponible.
-    const disponible = p.stock - (p.stock_reserved ?? 0) + (reservadoPorElPedido.get(p.id) ?? 0);
-    if (cantidad > disponible) {
+    // Al editar un pedido, lo que ya reserva ese mismo pedido cuenta como disponible: del stock y, si lo tenía vendido
+    // por encima del stock, también de la preventa.
+    const propio = reservadoPorElPedido.get(p.id) ?? 0;
+    const reservado = p.stock_reserved ?? 0;
+    const leida = preventaDe.get(p.id);
+    const preventa = leida ? { ...leida, disponible: leida.disponible + Math.min(propio, Math.max(reservado - p.stock, 0)) } : null;
+    const linea = evaluarLinea(cantidad, p.stock, reservado - propio, preventa);
+    if (linea.ok) {
+      if (linea.preventa) fechasDePreventa.push(linea.preventa);
+    } else {
       // Desde el panel se vende igual (Nico le compra al mayorista al entrar el pedido): queda anotado para avisarle.
-      if (!panel) throw new Error(`No queda stock suficiente de "${nombreDe(p)}": quedan ${Math.max(disponible, 0)} unidades.`);
-      faltantes.push({ nombre: nombreDe(p), cantidad, disponible: Math.max(disponible, 0) });
+      if (!panel) {
+        throw new Error(
+          linea.enPreventa
+            ? `No quedan tantas unidades en preventa de "${nombreDe(p)}": quedan ${linea.quedan}.`
+            : `No queda stock suficiente de "${nombreDe(p)}": quedan ${linea.quedan} unidades.`,
+        );
+      }
+      faltantes.push({ nombre: nombreDe(p), cantidad, disponible: linea.quedan });
     }
 
     const precioFinal = conMargenDelMedio(Number(p.precio_final_ars));
@@ -315,6 +352,11 @@ async function calcularPedido(
     });
     lineasDelEmail.push({ nombre: nombreDe(p), cantidad, precioFinal });
   }
+
+  // En la tienda, una preventa se confirma solo con la fecha de despacho a la vista: se mira acá, antes de cotizar
+  // el envío. Quien carga el pedido desde el panel ve la fecha en el resultado.
+  const preventaFecha = fechaDelPedido(fechasDePreventa);
+  if (!panel && preventaFecha && !aceptaLaFecha(pedido.preventa_aceptada, preventaFecha)) throw new PreventaSinAceptar(preventaFecha);
 
   // Servicios (armado, sistema y drivers...): precio final con IVA por medio de pago, cargado en el panel.
   // No reservan stock ni suman peso; en la tienda, los "solo con PC" piden una PC completa en el mismo pedido. Desde el
@@ -413,7 +455,7 @@ async function calcularPedido(
   if (panel && panel.descuento > 0) descuento = aDosDecimales(Math.min(descuento + panel.descuento, subtotal));
 
   const total = aDosDecimales(subtotal + costoEnvio - descuento);
-  return { items, lineasDelEmail, subtotal, envio, forma, sucursal, costoEnvio, descuento, cuponId, total, faltantes };
+  return { items, lineasDelEmail, subtotal, envio, forma, sucursal, costoEnvio, descuento, cuponId, total, faltantes, preventaFecha };
 }
 
 /** Lo que se eligió y lo que hace falta para crear el envío en Zipnova desde el panel. */
@@ -440,13 +482,16 @@ export async function crearPedido(
   pedido: PedidoDeLaTienda,
   usuario: UsuarioDeLaSesion | null,
   panel: OpcionesDelPanel | null = null,
-): Promise<{ resultado: { id: number; numero: string; token: string }; aviso: Promise<void>; faltantes: Faltante[] }> {
+): Promise<{ resultado: { id: number; numero: string; token: string; preventa_fecha: string | null }; aviso: Promise<void>; faltantes: Faltante[] }> {
   const supabase = getSupabaseAdmin();
   const calculado = await calcularPedido(supabase, pedido, usuario, panel);
   const { items, lineasDelEmail, subtotal, envio, forma, costoEnvio, descuento, cuponId, total } = calculado;
 
-  // El panel usa su propia función: la misma, sin el freno de stock (migración 166).
-  const { data: creado, error: errorCreacion } = await supabase.rpc(panel ? "tienda_crear_pedido_panel" : "tienda_crear_pedido", {
+  // El panel usa su propia función: la misma, sin el freno de stock (migración 166). La tienda entra por la que
+  // vuelve a mirar la fecha aceptada con la reserva ya hecha: si otro compró la última unidad en el medio y este
+  // pedido pasó a preventa, falla y no queda nada creado (migración 170).
+  const { data: creado, error: errorCreacion } = await supabase.rpc(panel ? "tienda_crear_pedido_panel" : "tienda_crear_pedido_aceptando", {
+    ...(panel ? {} : { p_preventa_aceptada: pedido.preventa_aceptada ?? null }),
     p_items: items,
     p_comprador: pedido.comprador,
     // La dirección guarda la forma ("domicilio" o "sucursal"), como envio_detalle; el precio visto no se guarda.
@@ -461,8 +506,20 @@ export async function crearPedido(
     p_total: total,
     p_notas: pedido.notas ?? null,
   });
-  if (errorCreacion) throw new Error(errorCreacion.message);
-  const resultado = creado as { id: number; numero: string; token: string };
+  if (errorCreacion) {
+    const sinAceptar = /PREVENTA_SIN_ACEPTAR:(\d{4}-\d{2}-\d{2})/.exec(errorCreacion.message);
+    if (sinAceptar) throw new PreventaSinAceptar(sinAceptar[1]);
+    throw new Error(errorCreacion.message);
+  }
+  const leido = creado as { id: number; numero: string; token: string; preventa_fecha?: unknown };
+  let preventaFecha = esFecha(leido.preventa_fecha) ? leido.preventa_fecha : null;
+  if (panel) {
+    // La función del panel no marca la preventa: se marca acá, con la reserva ya anotada.
+    const { data: marcada, error: errorDeMarca } = await supabase.rpc("tienda_marcar_preventa", { p_order_id: leido.id });
+    if (errorDeMarca) console.error("[checkout] No se pudo marcar la preventa del pedido:", errorDeMarca.message);
+    else preventaFecha = esFecha(marcada) ? marcada : null;
+  }
+  const resultado = { id: leido.id, numero: leido.numero, token: leido.token, preventa_fecha: preventaFecha };
 
   const { error: errorDetalle } = await supabase.from("orders").update(detalleDelEnvio(calculado)).eq("id", resultado.id);
   if (errorDetalle) console.error("[checkout] No se pudo guardar el detalle del envío:", errorDetalle.message);
@@ -484,7 +541,7 @@ export async function editarPedido(
   pedido: PedidoDeLaTienda,
   panel: OpcionesDelPanel,
   mantenerEnvio = false,
-): Promise<{ id: number; numero: string; total: number; pagos_cancelados: number; faltantes: Faltante[] }> {
+): Promise<{ id: number; numero: string; total: number; pagos_cancelados: number; faltantes: Faltante[]; preventa_fecha: string | null }> {
   const supabase = getSupabaseAdmin();
   const { data: actual, error: errorActual } = await supabase
     .from("orders")
@@ -504,11 +561,15 @@ export async function editarPedido(
   if (!fila || fila.origen !== "tienda") throw new Error("No existe esa compra de la tienda.");
   if (fila.status !== "pendiente_pago") throw new Error(`Solo se edita un pedido pendiente de pago: este está "${fila.status}".`);
 
-  const { data: lineas, error: errorLineas } = await supabase.from("order_items").select("product_id, quantity").eq("order_id", orderId);
+  const { data: lineas, error: errorLineas } = await supabase.from("order_items").select("product_id, quantity, preventa_fecha").eq("order_id", orderId);
   if (errorLineas) throw new Error(errorLineas.message);
   const reservado = new Map<number, number>();
-  for (const l of (lineas ?? []) as Array<{ product_id: number | null; quantity: number }>) {
-    if (l.product_id !== null) reservado.set(l.product_id, (reservado.get(l.product_id) ?? 0) + Number(l.quantity));
+  // Cómo estaba cada producto antes de editar: en preventa con su fecha, o normal (null).
+  const marcaAnterior = new Map<number, string | null>();
+  for (const l of (lineas ?? []) as Array<{ product_id: number | null; quantity: number; preventa_fecha?: string | null }>) {
+    if (l.product_id === null) continue;
+    reservado.set(l.product_id, (reservado.get(l.product_id) ?? 0) + Number(l.quantity));
+    marcaAnterior.set(l.product_id, esFecha(l.preventa_fecha) ? l.preventa_fecha : (marcaAnterior.get(l.product_id) ?? null));
   }
 
   // Mantener el envío: el mismo precio, transporte, plazo y datos para Zipnova (y la sucursal, si era retiro).
@@ -553,12 +614,23 @@ export async function editarPedido(
   });
   if (error) throw new Error(error.message);
   const resultado = data as { id: number; numero: string; pagos_cancelados: number };
+  // La edición borra y vuelve a escribir las líneas: lo que ya estaba prometido en preventa conserva su fecha, y lo
+  // que era una compra normal sigue normal salvo que ahora lleve más unidades (eso se evalúa de nuevo, como lo nuevo).
+  const cantidadNueva = new Map<number, number>();
+  for (const item of pedidoFinal.items) cantidadNueva.set(item.product_id, (cantidadNueva.get(item.product_id) ?? 0) + item.quantity);
+  const conservar: Record<string, string | null> = {};
+  for (const [productoId, marca] of marcaAnterior) {
+    if (marca !== null || (cantidadNueva.get(productoId) ?? 0) <= (reservado.get(productoId) ?? 0)) conservar[String(productoId)] = marca;
+  }
+  const { data: marcada, error: errorDeMarca } = await supabase.rpc("tienda_marcar_preventa", { p_order_id: orderId, p_conservar: conservar });
+  if (errorDeMarca) console.error("[checkout] No se pudo marcar la preventa del pedido editado:", errorDeMarca.message);
+  const preventaFecha = !errorDeMarca && esFecha(marcada) ? marcada : null;
   // Con el envío de antes, el detalle (transporte, sucursal, Zipnova) queda como estaba.
   if (!mantenerEnvio) {
     const { error: errorDetalle } = await supabase.from("orders").update(detalleDelEnvio(calculado)).eq("id", orderId);
     if (errorDetalle) console.error("[checkout] No se pudo guardar el detalle del envío del pedido editado:", errorDetalle.message);
   }
-  return { ...resultado, total: calculado.total, faltantes: calculado.faltantes };
+  return { ...resultado, total: calculado.total, faltantes: calculado.faltantes, preventa_fecha: preventaFecha };
 }
 
 /** El envío que eligió el comprador entre los que cotiza el servidor (nunca el precio que manda el navegador). */
@@ -651,7 +723,7 @@ function elegirProveedores(filas: FilaDeProveedor[]): Map<number, { id: string; 
 
 async function avisarAlComprador(
   pedido: PedidoDeLaTienda,
-  creado: { id: number; numero: string; token: string },
+  creado: { id: number; numero: string; token: string; preventa_fecha: string | null },
   montos: { lineasDelEmail: Array<{ nombre: string; cantidad: number; precioFinal: number }>; subtotal: number; envio: number; descuento: number; total: number },
 ): Promise<void> {
   try {
@@ -672,6 +744,7 @@ async function avisarAlComprador(
         total: montos.total,
         medioPago: pedido.medio_pago,
         enlace,
+        preventaFecha: creado.preventa_fecha,
       }),
     });
     console.info("[checkout] Email de compra recibida:", creado.numero, registroDelEnvio(enviado));

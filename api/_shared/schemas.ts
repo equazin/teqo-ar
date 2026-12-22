@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { esFecha } from "./preventa.js";
+
 const optionalTrimmedString = (maxLength: number) =>
   z
     .string()
@@ -333,6 +335,9 @@ export const pedidoDeLaTiendaSchema = z.object({
   medio_pago: z.enum(["mercadopago", "mercadopago_cuotas", "transferencia", "mobbex", "openpay"]),
   cupon: optionalTrimmedString(40),
   notas: optionalTrimmedString(300),
+  // Si el carrito lleva productos en preventa: la fecha de despacho que el comprador vio y aceptó. Si la real es
+  // posterior, o no aceptó ninguna, el servidor no crea el pedido y le devuelve la fecha para que la confirme.
+  preventa_aceptada: z.string().trim().refine(esFecha, "no es una fecha").optional(),
 });
 
 export type PedidoDeLaTienda = z.infer<typeof pedidoDeLaTiendaSchema>;

@@ -90,6 +90,11 @@ const formatoDelPlazo = new Intl.DateTimeFormat("es-AR", { timeZone: "America/Ar
 const parrafo = (texto: string): string => `<p style="margin:0 0 12px;font-size:16px;line-height:24px;">${texto}</p>`;
 const nota = (texto: string): string => `<p style="margin:16px 0 0;font-size:14px;line-height:22px;color:#676B73;">${texto}</p>`;
 
+/** El recuadro que dice desde cuándo se despacha una compra en preventa. Va en la compra recibida y en el pago acreditado. */
+function avisoDePreventa(fecha: string): string {
+  return `<p style="margin:0 0 12px;padding:12px 16px;font-size:15px;line-height:22px;background:#F4F4F5;border-left:4px solid #17191D;border-radius:8px;"><strong>Compra en preventa.</strong> Se despacha completa desde el ${escapar(fechaLarga(fecha))}, cuando ingresen los productos que todavía no tienen stock.</p>`;
+}
+
 export function compraRecibidaHTML(params: {
   numero: string;
   nombre: string;
@@ -100,10 +105,13 @@ export function compraRecibidaHTML(params: {
   total: number;
   medioPago: string;
   enlace: string;
+  /** Si la compra lleva productos en preventa: desde qué fecha se despacha ("2027-01-15"). */
+  preventaFecha?: string | null;
 }): string {
   const medio = nombreDelMedio(params.medioPago);
   const cuerpo = `
     ${parrafo(`${saludo(params.nombre)}, recibimos tu compra <strong>${escapar(params.numero)}</strong>. Queda pendiente de pago por ${escapar(medio)}.`)}
+    ${params.preventaFecha ? avisoDePreventa(params.preventaFecha) : ""}
     ${tablaDeLineas(params.lineas)}
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;">
       <tr><td style="padding:4px 0;color:#676B73;">Subtotal</td><td align="right" style="padding:4px 0;">${pesos(params.subtotal)}</td></tr>
@@ -198,9 +206,10 @@ export function avisoDeLlegadaHTML(params: {
   return base("Ya tiene stock", cuerpo);
 }
 
-export function pagoAcreditadoHTML(params: { numero: string; nombre: string; total: number; demora: string | null; enlace: string }): string {
+export function pagoAcreditadoHTML(params: { numero: string; nombre: string; total: number; demora: string | null; enlace: string; preventaFecha?: string | null }): string {
   const cuerpo = `
-    ${parrafo(`${saludo(params.nombre)}, se acreditó el pago de ${pesos(params.total)} de tu compra <strong>${escapar(params.numero)}</strong>. Ya empezamos a prepararla.`)}
+    ${parrafo(`${saludo(params.nombre)}, se acreditó el pago de ${pesos(params.total)} de tu compra <strong>${escapar(params.numero)}</strong>.${params.preventaFecha ? "" : " Ya empezamos a prepararla."}`)}
+    ${params.preventaFecha ? avisoDePreventa(params.preventaFecha) : ""}
     ${params.demora ? parrafo(escapar(params.demora)) : ""}
     ${boton(params.enlace, "Ver mi compra")}
     ${nota("Cuando despachemos el pedido te mandamos el número de seguimiento por este mismo medio.")}`;
