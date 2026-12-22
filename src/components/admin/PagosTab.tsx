@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { SurfaceCard } from "@/components/ui/surface-card";
 import { cancelarPedido, listarPagos, NOMBRE_DEL_MEDIO, reintegrarPago, validarTransferencia, type LineaDeDespachoDirecto, type PagoDelPanel, type PedidoDeLaTienda } from "@/lib/api/pagos";
 import { seguirMail, type MailAlComprador } from "@/lib/api/mailsDelPanel";
+import { CargarPedido } from "./CargarPedido";
 import { DespachoDirecto } from "./DespachoDirecto";
 import { EnviosZipnova } from "./EnviosZipnova";
 import { FacturasTienda } from "./FacturasTienda";
@@ -49,6 +50,7 @@ export function PagosTab() {
   const [busqueda, setBusqueda] = useState("");
   const [trabajando, setTrabajando] = useState<number | null>(null);
   const [reintegro, setReintegro] = useState<{ pago: PagoDelPanel; monto: string; motivo: string } | null>(null);
+  const [cargarAbierto, setCargarAbierto] = useState(false);
 
   async function recargar() {
     const datos = await listarPagos();
@@ -120,7 +122,19 @@ export function PagosTab() {
           ))}
         </select>
         <span className="text-sm text-muted-foreground">{visibles.length} pedidos</span>
+        {isAdmin && (
+          <Button type="button" className="ml-auto" onClick={() => setCargarAbierto(true)}>
+            Cargar un pedido
+          </Button>
+        )}
       </div>
+      {isAdmin && (
+        <CargarPedido
+          abierto={cargarAbierto}
+          alCerrar={() => setCargarAbierto(false)}
+          alCargar={() => void recargar().catch(() => undefined)}
+        />
+      )}
 
       {visibles.length === 0 ? (
         <p className="text-sm text-muted-foreground">No hay pedidos de la tienda con ese filtro.</p>

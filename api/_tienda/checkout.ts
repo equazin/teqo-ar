@@ -16,6 +16,7 @@ import {
   opcionElegida,
   opcionesDeEnvio,
   provinciaSinCobertura,
+  type OpcionDeEnvio,
 } from "./envios.js";
 
 /**
@@ -96,7 +97,7 @@ interface Cupon {
   categorias: number[] | null;
 }
 
-interface UsuarioDeLaSesion {
+export interface UsuarioDeLaSesion {
   id: string;
   email: string | null;
 }
@@ -182,9 +183,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 }
 
-async function crearPedido(
+/**
+ * Lo que cambia cuando un administrador carga el pedido desde el panel (Ventas › Pagos › Cargar un pedido), para un
+ * comprador que arregló la compra por otro lado (WhatsApp, teléfono) y no tiene cuenta:
+ * - puede llevar productos que todavía no están publicados (siguen haciendo falta activos, con precio y con stock);
+ * - el envío puede ir con un precio a mano (por ejemplo, 0 o lo que se acordó) en lugar de la cotización;
+ * - puede llevar un descuento en pesos (sin cupón);
+ * - el mail de "compra recibida" sale solo si el administrador lo pide.
+ * Los precios se calculan igual que en el checkout, con el margen del medio de pago.
+ */
+export interface OpcionesDelPanel {
+  envioAMano: number | null;
+  descuento: number;
+  avisarAlComprador: boolean;
+}
+
+export async function crearPedido(
   pedido: PedidoDeLaTienda,
   usuario: UsuarioDeLaSesion | null,
+  panel: OpcionesDelPanel | null = null,
 ): Promise<{ resultado: { id: number; numero: string; token: string }; aviso: Promise<void> }> {
   const supabase = getSupabaseAdmin();
 
@@ -232,7 +249,8 @@ async function crearPedido(
 
   for (const [productoId, cantidad] of cantidades) {
     const p = productos.get(productoId);
-    if (!p || !p.active || !p.publicado) throw new Error("Un producto del carrito ya no está en la tienda.");
+    // Desde el panel se puede vender lo que todavía no se publicó (por ejemplo, sin foto); nunca lo inactivo.
+    if (!p || !p.active || (!p.publicado && !panel)) throw new Error("Un producto del carrito ya no está en la tienda.");
     if (p.precio_final_ars === null) throw new Error(`"${nombreDe(p)}" no tiene precio todavía. Sacalo del carrito para seguir.`);
     const disponible = p.stock - (p.stock_reserved ?? 0);
     if (cantidad > disponible) throw new Error(`No queda stock suficiente de "${nombreDe(p)}": quedan ${Math.max(disponible, 0)} unidades.`);
@@ -310,32 +328,14 @@ async function crearPedido(
   }
   subtotal = aDosDecimales(subtotal);
 
-  // Lo que despacha Teqo se cotiza con Zipnova (o por peso, si Zipnova no está activo) y lo que despacha un
-  // mayorista directo paga su tarifa plana; si se mezclan, se cobra solo el envío más alto. El precio del envío
-  // nunca sale del navegador: se usa la cotización que el servidor armó un momento antes para este mismo carrito,
-  // subtotal y destino (la que vio el comprador) y, si no hay una reciente, se cotiza acá. Consultar al correo tarda
-  // de 3 a 7 segundos, y repetirlo era la mayor parte de la espera al confirmar.
+  // El precio del envío nunca sale del navegador: lo cotiza el servidor (envioCotizado) o lo pone un administrador
+  // desde el panel (envioAMano).
   const itemsDeEnvio = [...cantidades].map(([productoId, cantidad]) => ({ product_id: productoId, cantidad }));
   const destinoDelEnvio = { codigo_postal: pedido.envio.codigo_postal, localidad: pedido.envio.localidad, provincia: pedido.envio.provincia };
   // Se mira antes de usar una cotización guardada: una de antes de cerrar ese destino no habilita la compra.
   const sinCobertura = provinciaSinCobertura(await destinosSinCobertura(supabase), destinoDelEnvio);
   if (sinCobertura) throw new Error(mensajeSinCobertura(sinCobertura));
-  const opciones =
-    (await cotizacionReciente(supabase, itemsDeEnvio, subtotal, destinoDelEnvio)) ??
-    (await opcionesDeEnvio(supabase, itemsDeEnvio, subtotal, destinoDelEnvio).catch((e: unknown) => {
-      console.error("[checkout] cotización del envío:", e instanceof Error ? e.message : e);
-      return [];
-    }));
-  const envio = opcionElegida(opciones, pedido.envio.opcion);
-  if (!envio) {
-    // Un transporte que ya no cotiza (la cotización que vio el comprador venció y la nueva no lo trae): que elija otro.
-    if (opciones.length > 0 && pedido.envio.opcion.includes("-")) throw new Error(MENSAJE_ENVIO_CAMBIO);
-    throw new Error("No pudimos cotizar el envío a ese destino. Revisá el código postal o elegí otra forma de entrega.");
-  }
-  // Nunca se cobra un envío distinto del que vio el comprador: si cambió, vuelve a cotizar y elige.
-  if (pedido.envio.precio_visto !== undefined && Math.abs(pedido.envio.precio_visto - Number(envio.precio)) > 0.5) {
-    throw new Error(MENSAJE_ENVIO_CAMBIO);
-  }
+  const envio = panel?.envioAMano != null ? envioAMano(panel.envioAMano) : await envioCotizado(supabase, pedido, itemsDeEnvio, subtotal, destinoDelEnvio);
   const forma = formaDe(envio);
   const sucursal = forma === "sucursal" ? envio.sucursales?.find((s) => s.id === pedido.envio.sucursal_id) : undefined;
   if (forma === "sucursal" && !sucursal) throw new Error("Elegí la sucursal del envío donde vas a retirar.");
@@ -371,6 +371,9 @@ async function crearPedido(
     descuento = aDosDecimales(Math.min(descuento, base));
     cuponId = c.id;
   }
+
+  // El descuento del panel (en pesos, sin cupón): nunca más que los productos y servicios.
+  if (panel && panel.descuento > 0) descuento = aDosDecimales(Math.min(descuento + panel.descuento, subtotal));
 
   const total = aDosDecimales(subtotal + costoEnvio - descuento);
 
@@ -415,10 +418,58 @@ async function crearPedido(
 
   // El mail no se espera acá: quien llama lo deja corriendo después de responder. avisarAlComprador nunca tira.
   const aviso = Promise.all([
-    avisarAlComprador(pedido, resultado, { lineasDelEmail, subtotal, envio: costoEnvio, descuento, total }),
+    panel && !panel.avisarAlComprador ? Promise.resolve() : avisarAlComprador(pedido, resultado, { lineasDelEmail, subtotal, envio: costoEnvio, descuento, total }),
     olvidarCarritoDe(supabase, pedido.comprador.email),
   ]).then(() => undefined);
   return { resultado, aviso };
+}
+
+/** El envío que eligió el comprador entre los que cotiza el servidor (nunca el precio que manda el navegador). */
+async function envioCotizado(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  pedido: PedidoDeLaTienda,
+  itemsDeEnvio: Array<{ product_id: number; cantidad: number }>,
+  subtotal: number,
+  destinoDelEnvio: { codigo_postal: string; localidad: string; provincia: string },
+): Promise<OpcionDeEnvio> {
+  // Lo que despacha Teqo se cotiza con Zipnova (o por peso, si Zipnova no está activo) y lo que despacha un
+  // mayorista directo paga su tarifa plana; si se mezclan, se cobra solo el envío más alto. Se usa la cotización que
+  // el servidor armó un momento antes para este mismo carrito, subtotal y destino (la que vio el comprador) y, si no
+  // hay una reciente, se cotiza acá. Consultar al correo tarda de 3 a 7 segundos, y repetirlo era la mayor parte de
+  // la espera al confirmar.
+  const opciones =
+    (await cotizacionReciente(supabase, itemsDeEnvio, subtotal, destinoDelEnvio)) ??
+    (await opcionesDeEnvio(supabase, itemsDeEnvio, subtotal, destinoDelEnvio).catch((e: unknown) => {
+      console.error("[checkout] cotización del envío:", e instanceof Error ? e.message : e);
+      return [];
+    }));
+  const envio = opcionElegida(opciones, pedido.envio.opcion);
+  if (!envio) {
+    // Un transporte que ya no cotiza (la cotización que vio el comprador venció y la nueva no lo trae): que elija otro.
+    if (opciones.length > 0 && pedido.envio.opcion.includes("-")) throw new Error(MENSAJE_ENVIO_CAMBIO);
+    throw new Error("No pudimos cotizar el envío a ese destino. Revisá el código postal o elegí otra forma de entrega.");
+  }
+  // Nunca se cobra un envío distinto del que vio el comprador: si cambió, vuelve a cotizar y elige.
+  if (pedido.envio.precio_visto !== undefined && Math.abs(pedido.envio.precio_visto - Number(envio.precio)) > 0.5) {
+    throw new Error(MENSAJE_ENVIO_CAMBIO);
+  }
+  return envio;
+}
+
+/** El envío con el precio que puso el administrador: a domicilio, sin transporte ni datos para Zipnova. */
+function envioAMano(precio: number): OpcionDeEnvio {
+  return {
+    id: "domicilio",
+    forma: "domicilio",
+    precio: aDosDecimales(Math.max(precio, 0)),
+    gratis: precio <= 0,
+    demora_dias_min: null,
+    demora_dias_max: null,
+    entrega_estimada: null,
+    transporte: "A coordinar",
+    zipnova: null,
+    costo: null,
+  };
 }
 
 /** Terminó la compra: el carrito que había pedido recordar ya no se guarda. Nunca tira. */

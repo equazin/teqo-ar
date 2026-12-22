@@ -8,6 +8,9 @@ import { avisarAlComprador, avisarDespues, esTipoDeAviso, estadoDelMail } from "
 import { cobroEnLinea, codigoDelAviso, codigoDelAvisoValido, medioConfigurado, type CobroEnLinea } from "../_shared/cobros.js";
 import { cuotasDeLaPreferencia, esDeMercadoPago, MEDIOS_DE_LA_TIENDA, NOMBRE_DEL_PROVEEDOR, proveedorDelMedio, type ProveedorDePago } from "../_shared/medios.js";
 import { listarCompradores } from "./compradores.js";
+import { crearPedido } from "./checkout.js";
+import { pedidoDelPanelSchema } from "../_shared/schemas.js";
+import { waitUntil } from "@vercel/functions";
 import {
   baseDeCompras,
   comprarConDropshipping,
@@ -42,6 +45,10 @@ import {
  *   GET/POST ?recurso=vencer                    admin o cron: vence los pedidos pendientes que pasaron el plazo
  *   POST  ?recurso=nb-preparar {order_id}       admin: lo que se le pediría a New Bytes (productos, envíos con
  *                                               dropshipping y medios de pago), sin tocar la cuenta de New Bytes
+ *   POST  ?recurso=cargar {items, servicios?, comprador, envio, envio_a_mano?, medio_pago, descuento?, notas?,
+ *                         avisar_al_comprador?}
+ *                                               admin: carga un pedido de la tienda para un comprador sin cuenta (solo
+ *                                               email); nace pendiente de pago, como uno del checkout
  *   POST  ?recurso=nb-comprar {order_id, envio_id, medio_de_pago_id, revisado?}
  *                                               admin: hace la compra a New Bytes con envío directo al comprador.
  *                                               Solo con NB_COMPRAS=prueba o produccion; nunca dos veces el mismo pedido
@@ -182,6 +189,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await configuracion(req, res);
       case "vencer":
         return await vencer(req, res);
+      case "cargar":
+        return await cargarPedido(req, res);
       case "nb-preparar":
         return await prepararCompraNewBytes(req, res);
       case "nb-comprar":
@@ -193,6 +202,50 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const mensaje = e instanceof Error ? e.message : "Error inesperado";
     console.error("[pagos]", recurso, mensaje);
     return fail(res, mensaje, 500);
+  }
+}
+
+// ── Pedido cargado desde el panel ───────────────────────────────────────────
+// Para un comprador que arregló la compra por otro lado (WhatsApp, teléfono) y no tiene cuenta: el pedido queda a su
+// email, con los precios del checkout, y el panel devuelve el enlace de la compra para mandárselo (desde ahí ve los
+// datos para transferir o paga con Mercado Pago). Nace pendiente de pago; se marca pagado por los caminos de siempre.
+async function cargarPedido(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== "POST") return methodNotAllowed(res, ["POST"]);
+  const { admin, userId } = await quienPide(req);
+  if (!admin) return fail(res, "Solo para administradores", 403);
+  const parseado = pedidoDelPanelSchema.safeParse(req.body ?? {});
+  if (!parseado.success) {
+    const primero = parseado.error.issues[0];
+    return fail(res, primero ? `Revisá ${primero.path.join(".") || "los datos"}: ${primero.message}` : "Datos incompletos", 400);
+  }
+  const { envio_a_mano, descuento, avisar_al_comprador, comprador, ...resto } = parseado.data;
+  const avisar = avisar_al_comprador === true;
+  try {
+    const { resultado, aviso } = await crearPedido(
+      { ...resto, comprador: { ...comprador, telefono: comprador.telefono ?? "", documento: comprador.documento ?? "" } },
+      null,
+      { envioAMano: envio_a_mano ?? null, descuento: descuento ?? 0, avisarAlComprador: avisar },
+    );
+    waitUntil(aviso);
+    await registrarActividad(userId, "cargar_pedido_tienda", String(resultado.id), {
+      numero: resultado.numero,
+      medio_pago: resto.medio_pago,
+      envio_a_mano: envio_a_mano ?? null,
+      descuento: descuento ?? 0,
+      aviso_al_comprador: avisar,
+    });
+    // Sin VITE_SITE_URL el enlace queda relativo: el pedido ya está creado y no se tira por eso.
+    let base = "";
+    try {
+      base = sitio();
+    } catch {
+      base = "";
+    }
+    return ok(res, { id: resultado.id, numero: resultado.numero, enlace: `${base}/compra/${resultado.id}?t=${resultado.token}`, mail: avisar }, 201);
+  } catch (e: unknown) {
+    const mensaje = e instanceof Error ? e.message : "No se pudo cargar el pedido.";
+    console.error("[pagos:cargar]", mensaje);
+    return fail(res, mensaje, 409);
   }
 }
 

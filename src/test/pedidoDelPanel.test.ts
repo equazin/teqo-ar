@@ -1,0 +1,103 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { pedidoDelPanelSchema } from "../../api/_shared/schemas";
+
+// ── Base falsa: lo justo para crearPedido ──────────────────────────────────
+const llamadas: { rpc: Array<{ nombre: string; args: Record<string, unknown> }>; mails: number } = { rpc: [], mails: 0 };
+let productos: Array<Record<string, unknown>> = [];
+
+function consulta(tabla: string) {
+  const resultado = () => {
+    if (tabla === "medios_de_pago") return { data: { activo: true, margen_porcentaje: 12 }, error: null };
+    if (tabla === "products") return { data: productos, error: null };
+    if (tabla === "tienda_configuracion") return { data: [{ clave: "redondeo_pesos", valor: 10 }], error: null };
+    if (tabla === "product_suppliers") return { data: [], error: null };
+    return { data: null, error: null };
+  };
+  const cadena: Record<string, unknown> = {};
+  for (const metodo of ["select", "eq", "in", "update", "delete"]) cadena[metodo] = () => cadena;
+  cadena.maybeSingle = async () => resultado();
+  cadena.then = (ok: (v: unknown) => unknown) => Promise.resolve(resultado()).then(ok);
+  return cadena;
+}
+
+vi.mock("../../api/_shared/supabaseServer.js", () => ({
+  getSupabaseAdmin: () => ({
+    from: consulta,
+    rpc: async (nombre: string, args: Record<string, unknown>) => {
+      if (nombre === "dolar_vigente") return { data: 1655, error: null };
+      llamadas.rpc.push({ nombre, args });
+      return { data: { id: 99, numero: "ORD-0099", token: "t".repeat(48) }, error: null };
+    },
+  }),
+}));
+vi.mock("../../api/_shared/mailer.js", () => ({
+  createMailerTransport: () => ({ sendMail: async () => { llamadas.mails += 1; return {}; } }),
+  getDefaultFromEmail: () => "ventas@example.com",
+  registroDelEnvio: () => "",
+  sanitizeHeaderText: (t: string) => t,
+}));
+vi.mock("../../api/_shared/cobros.js", () => ({ medioConfigurado: () => true }));
+vi.mock("../../api/_tienda/envios.js", async (original) => ({
+  ...(await original<typeof import("../../api/_tienda/envios")>()),
+  destinosSinCobertura: async () => [],
+  cotizacionReciente: async () => null,
+  opcionesDeEnvio: async () => [],
+}));
+
+const { crearPedido } = await import("../../api/_tienda/checkout");
+
+const base = {
+  items: [{ product_id: 3016, quantity: 1 }],
+  comprador: { nombre: "Comprador de prueba", email: "comprador@example.com", telefono: "", documento: "" },
+  envio: { calle: "Calle", numero: "123", codigo_postal: "2000", localidad: "Rosario", provincia: "Santa Fe", opcion: "domicilio" },
+  medio_pago: "transferencia" as const,
+};
+
+describe("pedido cargado desde el panel", () => {
+  beforeEach(() => {
+    llamadas.rpc = [];
+    llamadas.mails = 0;
+    productos = [
+      { id: 3016, name: "CPU", name_custom: "Procesador", name_original: null, sku: null, active: true, publicado: false, stock: 96, stock_reserved: 0, precio_final_ars: 344710, iva_rate: 10.5, weight_kg: 0, cost_price: 188.49, supplier_multiplier: 1, category_id: 45 },
+    ];
+  });
+
+  it("el schema acepta un comprador con solo nombre y email", () => {
+    const r = pedidoDelPanelSchema.safeParse({ ...base, comprador: { nombre: "Ana López", email: "ana@example.com" }, envio_a_mano: 0 });
+    expect(r.success).toBe(true);
+  });
+
+  it("el schema rechaza un email mal escrito y un envío negativo", () => {
+    expect(pedidoDelPanelSchema.safeParse({ ...base, comprador: { nombre: "Ana López", email: "ana" } }).success).toBe(false);
+    expect(pedidoDelPanelSchema.safeParse({ ...base, envio_a_mano: -1 }).success).toBe(false);
+  });
+
+  it("el checkout público no vende un producto sin publicar", async () => {
+    await expect(crearPedido(base, null)).rejects.toThrow("ya no está en la tienda");
+  });
+
+  it("el panel lo vende, con el envío a mano, el descuento y sin mail", async () => {
+    const { resultado, aviso } = await crearPedido(base, null, { envioAMano: 5000, descuento: 1080, avisarAlComprador: false });
+    await aviso;
+    expect(resultado.numero).toBe("ORD-0099");
+    const args = llamadas.rpc.find((c) => c.nombre === "tienda_crear_pedido")?.args ?? {};
+    // 344.710 con el 12 % de transferencia, redondeado a 10: 386.080.
+    expect(args.p_subtotal).toBe(386080);
+    expect(args.p_envio_costo).toBe(5000);
+    expect(args.p_descuento).toBe(1080);
+    expect(args.p_total).toBe(386080 + 5000 - 1080);
+    expect(llamadas.mails).toBe(0);
+  });
+
+  it("el descuento nunca pasa del subtotal", async () => {
+    await crearPedido(base, null, { envioAMano: 0, descuento: 10_000_000, avisarAlComprador: false });
+    const args = llamadas.rpc.find((c) => c.nombre === "tienda_crear_pedido")?.args ?? {};
+    expect(args.p_total).toBe(0);
+  });
+
+  it("si se pide, sale el mail de compra recibida", async () => {
+    const { aviso } = await crearPedido(base, null, { envioAMano: 0, descuento: 0, avisarAlComprador: true });
+    await aviso;
+    expect(llamadas.mails).toBe(1);
+  });
+});

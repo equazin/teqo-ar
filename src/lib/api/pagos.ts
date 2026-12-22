@@ -146,3 +146,32 @@ export const comprarANewBytes = (datos: { order_id: number; envio_id: number; me
     method: "POST",
     body: datos,
   });
+
+// ── Pedido cargado desde el panel (solo administradores) ──
+
+export interface PedidoParaCargar {
+  items: Array<{ product_id: number; quantity: number }>;
+  servicios?: string[];
+  comprador: { nombre: string; email: string; telefono?: string; documento?: string };
+  envio: {
+    calle: string;
+    numero: string;
+    piso?: string;
+    codigo_postal: string;
+    localidad: string;
+    provincia: string;
+    opcion: string;
+    sucursal_id?: number;
+    precio_visto?: number;
+  };
+  /** Precio del envío a mano (0 = sin cargo). Sin esto vale la opción cotizada. */
+  envio_a_mano?: number | null;
+  medio_pago: "mercadopago" | "mercadopago_cuotas" | "transferencia" | "mobbex" | "openpay";
+  descuento?: number;
+  notas?: string;
+  avisar_al_comprador?: boolean;
+}
+
+/** El pedido queda pendiente de pago, a nombre del email; `enlace` es la página de la compra para mandarle al comprador. */
+export const cargarPedido = (pedido: PedidoParaCargar) =>
+  llamarPagos<{ id: number; numero: string; enlace: string; mail: boolean }>("cargar", { method: "POST", body: pedido });
