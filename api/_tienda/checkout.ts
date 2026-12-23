@@ -138,6 +138,42 @@ async function categoriasConHijas(supabase: ReturnType<typeof getSupabaseAdmin>,
 }
 
 const aDosDecimales = (n: number): number => Math.round(n * 100) / 100;
+
+/** Lo que la compra guarda del creador cuyo código usó el comprador (programa de creadores, migración 178). */
+export interface CreadorDeLaCompra {
+  creador_id: string;
+  creador_modalidad: "credito" | "comision";
+  creador_porcentaje: number;
+}
+
+/**
+ * El creador de un código, con la modalidad y el porcentaje de este momento (la compra los guarda así). Sin código,
+ * null. Un código que no existe, de un creador inactivo o con el programa apagado frena la compra, como un cupón
+ * vencido; también el código propio: un creador no suma por sus compras.
+ */
+export async function resolverCreador(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  codigo: string | undefined,
+  emails: Array<string | null | undefined>,
+): Promise<CreadorDeLaCompra | null> {
+  const limpio = codigo?.trim().toUpperCase();
+  if (!limpio) return null;
+  const invalido = "Ese código de creador no existe o ya no está activo. Revisalo o dejalo vacío.";
+  if (!/^[A-Z0-9]{3,20}$/.test(limpio)) throw new Error(invalido);
+  const [{ data: creador, error }, { data: configuracion }] = await Promise.all([
+    supabase.from("creadores").select("id, email, modalidad, porcentaje_credito, porcentaje_comision, activo").eq("codigo", limpio).maybeSingle(),
+    supabase.from("tienda_configuracion").select("valor").eq("clave", "programa_de_creadores").maybeSingle(),
+  ]);
+  if (error) throw new Error(`No se pudo leer el código de creador: ${error.message}`);
+  const c = creador as { id: string; email: string; modalidad: string; porcentaje_credito: number | string; porcentaje_comision: number | string; activo: boolean } | null;
+  const programaActivo = Boolean((configuracion as { valor?: { activo?: unknown } } | null)?.valor?.activo);
+  if (!c || !c.activo || !programaActivo) throw new Error(invalido);
+  const propios = emails.filter((e): e is string => Boolean(e)).map((e) => e.trim().toLowerCase());
+  if (propios.includes(c.email.toLowerCase())) throw new Error("Ese es tu código de creador: tus propias compras no suman. Dejalo vacío para seguir.");
+  const modalidad = c.modalidad === "comision" ? "comision" : "credito";
+  const porcentaje = Number(modalidad === "comision" ? c.porcentaje_comision : c.porcentaje_credito);
+  return { creador_id: c.id, creador_modalidad: modalidad, creador_porcentaje: Number.isFinite(porcentaje) ? porcentaje : 0 };
+}
 const nombreDe = (p: ProductoParaVender): string => p.name_custom?.trim() || p.name_original?.trim() || p.name;
 
 /** API_ALLOWED_ORIGIN admite varios orígenes separados por coma (el dominio propio y el de vercel.app). */
@@ -429,6 +465,11 @@ async function calcularPedido(
     const vigente = c && c.is_active !== false && (!c.expires_at || new Date(c.expires_at) > new Date());
     const conUsos = c && (!c.max_uses || (c.used_count ?? 0) < c.max_uses);
     const alcanza = c && subtotal >= (c.min_purchase ?? 0);
+    if (!c) {
+      // Un código de creador cargado como cupón: que lo pase al campo que corresponde.
+      const { data: deCreador } = await supabase.from("creadores").select("id").eq("codigo", pedido.cupon.trim().toUpperCase()).eq("activo", true).maybeSingle();
+      if (deCreador) throw new Error("Ese es un código de creador, no un cupón: cargalo en Código de creador.");
+    }
     if (!c || !vigente || !conUsos) throw new Error("El cupón no es válido o ya venció.");
     if (c.email_destino) {
       // Cupón personal: lo usa solo la cuenta que lo activó, con la sesión abierta.
@@ -487,6 +528,8 @@ export async function crearPedido(
   const supabase = getSupabaseAdmin();
   const calculado = await calcularPedido(supabase, pedido, usuario, panel);
   const { items, lineasDelEmail, subtotal, envio, forma, costoEnvio, descuento, cuponId, total } = calculado;
+  // El código del creador se revisa antes de crear nada: uno mal escrito frena la compra y el comprador lo corrige.
+  const creador = await resolverCreador(supabase, pedido.codigo_creador, [pedido.comprador.email, usuario?.email]);
 
   // El panel usa su propia función: la misma, sin el freno de stock (migración 166). La tienda entra por la que
   // vuelve a mirar la fecha aceptada con la reserva ya hecha: si otro compró la última unidad en el medio y este
@@ -524,6 +567,10 @@ export async function crearPedido(
 
   const { error: errorDetalle } = await supabase.from("orders").update(detalleDelEnvio(calculado)).eq("id", resultado.id);
   if (errorDetalle) console.error("[checkout] No se pudo guardar el detalle del envío:", errorDetalle.message);
+  if (creador) {
+    const { error: errorCreador } = await supabase.from("orders").update(creador).eq("id", resultado.id);
+    if (errorCreador) console.error(`[checkout] No se pudo guardar el creador del pedido ${resultado.numero}:`, errorCreador.message);
+  }
 
   // El mail no se espera acá: quien llama lo deja corriendo después de responder. avisarAlComprador nunca tira.
   const aviso = Promise.all([
