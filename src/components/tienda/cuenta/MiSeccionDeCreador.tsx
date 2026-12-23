@@ -207,10 +207,16 @@ export function MiSeccionDeCreador({ datos: inicial, alVerCupones }: { datos: Mi
                 <div className="space-y-0.5">
                   <p className="text-sm font-medium first-letter:uppercase">{nombreDelMes.format(new Date(m.mes))}</p>
                   <p className="text-xs text-muted-foreground">
-                    {m.pagado !== null && m.pagado_en ? `Pagada el ${fechaCorta.format(new Date(m.pagado_en))}` : m.cerrado ? "Por pagar" : "Mes en curso"}
+                    {m.pagado !== null && m.pagado_en
+                      ? `Pagada el ${fechaCorta.format(new Date(m.pagado_en))}`
+                      : !m.cerrado
+                        ? "Mes en curso"
+                        : m.a_pagar !== null && m.a_pagar !== undefined && Number(m.a_pagar) !== Number(m.generado)
+                          ? "Por pagar, con el ajuste de meses anteriores"
+                          : "Por pagar"}
                   </p>
                 </div>
-                <span className="font-bold tabular-nums">{formatearPesos(Number(m.pagado ?? m.generado))}</span>
+                <span className="font-bold tabular-nums">{formatearPesos(Number(m.pagado ?? m.a_pagar ?? m.generado))}</span>
               </li>
             ))}
           </ul>
@@ -227,13 +233,15 @@ export function MiSeccionDeCreador({ datos: inicial, alVerCupones }: { datos: Mi
               <li key={`${c.numero ?? ""}-${i}`} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3">
                 <div className="min-w-0 space-y-0.5">
                   <p className="text-sm font-medium">
-                    {fechaCorta.format(new Date(c.fecha))} · {formatearPesos(Number(c.base))} en productos
+                    {fechaCorta.format(new Date(c.fecha))} · {formatearPesos(Number(c.base))} a precio de contado
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {ESTADOS[c.estado]}
                     {c.estado === "pendiente" && c.disponible_desde ? ` hasta el ${fechaCorta.format(new Date(c.disponible_desde))}` : ""}
                     {c.estado === "pendiente" && !c.disponible_desde ? " hasta la entrega y los días de arrepentimiento" : ""}
                     {` · ${c.modalidad === "credito" ? "Crédito" : "Comisión"} ${porcentaje(c.porcentaje)}`}
+                    {Number(c.sin_comision) > 0 ? ` · ${Number(c.sin_comision) === 1 ? "1 producto no suma" : `${c.sin_comision} productos no suman`}` : ""}
+                    {c.reintegro_parcial ? " · se devolvió una parte" : ""}
                   </p>
                 </div>
                 <span className={cn("font-bold tabular-nums", c.estado === "anulada" ? "text-muted-foreground line-through" : c.estado === "disponible" ? "text-success" : "text-foreground")}>
@@ -267,9 +275,13 @@ export function MiSeccionDeCreador({ datos: inicial, alVerCupones }: { datos: Mi
       <section className="space-y-2 text-sm text-muted-foreground">
         <h2 className="text-base font-bold text-foreground">Cómo funciona</h2>
         <ul className="list-disc space-y-1 pl-5">
-          <li>Cuenta lo que se paga en productos. El envío y los servicios no suman, y si el comprador usó un cupón, se cuenta después del descuento.</li>
+          <li>
+            Cuenta el precio de contado de los productos, pague como pague el comprador. El envío y los servicios no suman, y si usó un cupón, se cuenta después
+            del descuento.
+          </li>
+          <li>Los productos con más de {porcentaje(programa.oferta_maxima ?? 5)} de oferta o en liquidación no suman.</li>
           <li>Cada compra queda pendiente hasta que se entrega y pasan {programa.dias_de_espera} días, el plazo de arrepentimiento.</li>
-          <li>Si la compra se cancela, se devuelve o el comprador se arrepiente, se anula lo que sumó.</li>
+          <li>Si la compra se cancela, se devuelve o el comprador se arrepiente, se anula lo que sumó. Si se devuelve una parte, baja en esa proporción.</li>
           <li>Tus propias compras no suman con tu código.</li>
         </ul>
       </section>

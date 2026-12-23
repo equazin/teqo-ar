@@ -640,7 +640,7 @@ export default function Checkout() {
                   placeholder="Si te lo pasó un creador"
                 />
                 {creadorDelCodigo.estado === "valido" && <span className="block text-xs text-success">Código de {creadorDelCodigo.nombre}. No cambia tu precio.</span>}
-                {creadorDelCodigo.estado === "invalido" && <span className="block text-xs text-danger">Ese código no existe o ya no está activo.</span>}
+                {creadorDelCodigo.estado === "invalido" && <span className="block text-xs text-danger">Ese código no existe o ya no está activo. Podés seguir igual: tu precio no cambia.</span>}
               </Campo>
               <Campo etiqueta="Nota para el envío (opcional)">
                 <Input value={f.notas} onChange={(e) => cambiar("notas", e.target.value)} maxLength={300} placeholder="Horarios, referencias, portero" />

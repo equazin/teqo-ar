@@ -1,9 +1,23 @@
 -- =============================================================================
 -- 178 · Programa de creadores
 -- Cada creador tiene un código. Una compra de la tienda hecha con su código le suma, a su elección, crédito para
--- comprar en Teqo o una comisión en efectivo que se liquida por mes. Se cuenta sobre lo pagado en productos (sin el
--- envío ni los servicios, y después del descuento del cupón, si hubo). Queda pendiente hasta que la compra se entrega
--- y pasa el plazo de arrepentimiento; se anula si la compra se cancela, se reintegra o hay un arrepentimiento abierto.
+-- comprar en Teqo o una comisión en efectivo que se liquida por mes.
+--
+-- Sobre qué se cuenta: el precio de contado de los productos (el del medio de pago más barato, pague como pague el
+-- comprador), sin el envío ni los servicios y después del descuento del cupón, si hubo. No suman los productos con más
+-- oferta que la que fijan las reglas, ni aquellos donde la comisión se llevaría más que la parte de la ganancia que
+-- fijan las reglas. Ese monto lo calcula el servidor al crear el pedido, con los precios y los costos de ese momento,
+-- y queda guardado en el pedido (creador_base): no se recalcula después con precios de otro día.
+--
+-- Queda pendiente hasta que la compra se entrega y pasa el plazo de arrepentimiento, y sigue pendiente mientras haya
+-- un arrepentimiento abierto. Se anula si la compra se cancela o se reintegra entera, aunque ya figure enviada o
+-- entregada (ahí el pedido conserva su estado: se mira lo reintegrado en sus pagos). Un pago que el medio de pago
+-- informa como reintegrado o con contracargo cuenta entero, aunque no tenga el monto anotado. Con un reintegro
+-- parcial baja en la misma proporción.
+--
+-- La comisión en efectivo se paga por mes cerrado. Si después de pagar un mes cambia lo que ese mes generó (una
+-- devolución, o una compra que se liberó tarde), la diferencia se ajusta en el pago del mes sin pagar más viejo:
+-- cada mes trae cuánto hay que transferir (a_pagar) y eso es lo que queda anotado al marcarlo pagado.
 --
 -- Es un programa aparte de Puntos Teqo: no usa sus vencimientos, su mínimo ni su tope, ni sus bases (punto 13 de
 -- los términos). El crédito se usa como en Puntos: se canjea por un cupón personal ya activo en la cuenta del
@@ -16,8 +30,8 @@
 -- ── Reglas generales (panel › Marketing › Creadores) ─────────────────────────
 INSERT INTO public.tienda_configuracion (clave, valor, descripcion) VALUES (
   'programa_de_creadores',
-  '{"activo": true, "porcentaje_credito": 3, "porcentaje_comision": 2, "dias_de_espera": 10, "dias_del_cupon": 90}'::jsonb,
-  'Creadores: porcentajes por defecto para crédito y comisión, días de espera desde la entrega y días para usar el cupón del crédito.'
+  '{"activo": true, "porcentaje_credito": 3, "porcentaje_comision": 2, "dias_de_espera": 10, "dias_del_cupon": 90, "oferta_maxima": 5, "tope_sobre_ganancia": 60}'::jsonb,
+  'Creadores: porcentajes por defecto para crédito y comisión, días de espera desde la entrega, días para usar el cupón del crédito, oferta máxima que suma y tope de la comisión sobre la ganancia de un producto.'
 ) ON CONFLICT (clave) DO NOTHING;
 
 CREATE OR REPLACE FUNCTION public.creadores_config()
@@ -27,7 +41,11 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $
     'porcentaje_credito',  LEAST(GREATEST(COALESCE(NULLIF(v->>'porcentaje_credito', '')::numeric, 3), 0), 50),
     'porcentaje_comision', LEAST(GREATEST(COALESCE(NULLIF(v->>'porcentaje_comision', '')::numeric, 2), 0), 50),
     'dias_de_espera',      LEAST(GREATEST(COALESCE(NULLIF(v->>'dias_de_espera', '')::int, 10), 0), 90),
-    'dias_del_cupon',      LEAST(GREATEST(COALESCE(NULLIF(v->>'dias_del_cupon', '')::int, 90), 1), 365)
+    'dias_del_cupon',      LEAST(GREATEST(COALESCE(NULLIF(v->>'dias_del_cupon', '')::int, 90), 1), 365),
+    -- Un producto con más oferta que esta no suma (5 = hasta 5 % de oferta suma igual).
+    'oferta_maxima',       LEAST(GREATEST(COALESCE(NULLIF(v->>'oferta_maxima', '')::numeric, 5), 0), 100),
+    -- La comisión de un producto no se lleva más que esta parte de lo que deja; si la pasa, ese producto no suma.
+    'tope_sobre_ganancia', LEAST(GREATEST(COALESCE(NULLIF(v->>'tope_sobre_ganancia', '')::numeric, 60), 1), 100)
   )
   FROM (SELECT COALESCE((SELECT valor FROM public.tienda_configuracion WHERE clave = 'programa_de_creadores'), '{}'::jsonb) AS v) c;
 $function$;
@@ -57,10 +75,15 @@ DROP POLICY IF EXISTS creadores_panel ON public.creadores;
 CREATE POLICY creadores_panel ON public.creadores FOR SELECT TO authenticated
   USING (lower(COALESCE(public.get_my_role(), '')) = 'admin');
 
--- ── La compra guarda el creador, la modalidad y el porcentaje del momento ────
+-- ── La compra guarda el creador, la modalidad, el porcentaje y sobre cuánto suma ──
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS creador_id uuid REFERENCES public.creadores(id) ON DELETE RESTRICT;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS creador_modalidad text CHECK (creador_modalidad IS NULL OR creador_modalidad IN ('credito', 'comision'));
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS creador_porcentaje numeric(5,2) CHECK (creador_porcentaje IS NULL OR (creador_porcentaje >= 0 AND creador_porcentaje <= 50));
+-- Sobre cuánto suma: lo calcula el servidor al crear el pedido (y al editarlo antes del pago), con el precio de contado,
+-- la oferta y el costo de ese momento.
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS creador_base numeric(14,2) CHECK (creador_base IS NULL OR creador_base >= 0);
+-- Cuántos productos del pedido quedaron afuera (por la oferta o por el tope): el creador lo ve, sin números.
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS creador_sin_comision integer CHECK (creador_sin_comision IS NULL OR creador_sin_comision >= 0);
 CREATE INDEX IF NOT EXISTS idx_orders_creador ON public.orders (creador_id) WHERE creador_id IS NOT NULL;
 
 -- ── Canjes de crédito por un cupón personal ──────────────────────────────────
@@ -90,21 +113,25 @@ ALTER TABLE public.creadores_pagos ENABLE ROW LEVEL SECURITY;
 
 -- ── Las compras con código, con su estado y lo que suma cada una ─────────────
 -- pendiente: pagada y todavía sin entregar, dentro del plazo de espera o con un arrepentimiento abierto.
--- disponible: entregada y pasado el plazo. anulada: cancelada o reintegrada después de pagar.
+-- disponible: entregada y pasado el plazo. anulada: cancelada o reintegrada entera después de pagar.
 -- Las que nunca se pagaron (pendientes de pago, vencidas o canceladas sin pagar) no aparecen.
+-- (Se borra antes de crearla: si ya existiera con otras columnas, CREATE OR REPLACE no las puede cambiar.)
+DROP FUNCTION IF EXISTS public.creadores_ventas(uuid);
 CREATE OR REPLACE FUNCTION public.creadores_ventas(p_creador uuid DEFAULT NULL)
 RETURNS TABLE (
-  creador_id       uuid,
-  order_id         bigint,
-  numero           text,
-  fecha            timestamptz,
-  estado           text,
-  modalidad        text,
-  porcentaje       numeric,
-  base             numeric,
-  monto            numeric,
-  disponible_desde timestamptz,
-  mes              date
+  creador_id        uuid,
+  order_id          bigint,
+  numero            text,
+  fecha             timestamptz,
+  estado            text,
+  modalidad         text,
+  porcentaje        numeric,
+  base              numeric,
+  monto             numeric,
+  disponible_desde  timestamptz,
+  mes               date,
+  sin_comision      integer,
+  reintegro_parcial boolean
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $function$
   WITH c AS (SELECT public.creadores_config() AS cfg),
@@ -124,28 +151,59 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $function$
     FROM o LEFT JOIN public.order_items oi ON oi.order_id = o.id
     GROUP BY o.id
   ),
+  -- Lo cobrado y lo reintegrado de cada pedido (Ventas › Pagos › Reintegrar). Un reintegro total de una compra que
+  -- ya salió no le cambia el estado al pedido: por eso se mira acá y no solo en el estado. Un pago que figura
+  -- reintegrado cuenta entero aunque no tenga el monto anotado: así quedan los reintegros y los contracargos que
+  -- avisa el medio de pago, que no pasan por el panel.
+  cobros AS (
+    SELECT o.id,
+           COALESCE(sum(pg.monto), 0) AS pagado,
+           COALESCE(sum(CASE WHEN pg.estado = 'reintegrado' THEN GREATEST(pg.reintegrado_monto, pg.monto) ELSE pg.reintegrado_monto END), 0) AS reintegrado
+    FROM o LEFT JOIN public.pagos pg ON pg.order_id = o.id AND pg.estado IN ('aprobado', 'reintegrado')
+    GROUP BY o.id
+  ),
   calculado AS (
     SELECT o.creador_id, o.id AS order_id, o.order_number AS numero, o.created_at AS fecha, o.status,
            COALESCE(o.creador_modalidad, 'credito') AS modalidad,
            COALESCE(o.creador_porcentaje, 0) AS porcentaje,
-           -- El descuento del cupón baja la base en la misma proporción; el envío y los servicios no suman.
-           round(m.productos * GREATEST(1 - COALESCE(o.discount_amount, 0) / NULLIF(m.bruto, 0), 0), 2) AS base,
+           -- Lo que guardó el servidor al crear el pedido. Si un pedido no lo tiene, se usa lo pagado en productos,
+           -- bajado en la misma proporción que el descuento del cupón. Y nunca cuenta más que eso: si el pedido se
+           -- editó y el monto no se pudo recalcular, no sigue contando lo que llevaba antes. (El tope se aplica
+           -- cuando el pedido tiene sus líneas de producto, que es siempre en una compra de la tienda.)
+           CASE WHEN m.productos > 0 THEN LEAST(COALESCE(o.creador_base, p.en_productos), p.en_productos)
+                ELSE COALESCE(o.creador_base, p.en_productos) END AS base_del_pedido,
+           COALESCE(o.creador_sin_comision, 0) AS sin_comision,
+           -- Qué parte del pedido sigue cobrada. Se mide contra el total del pedido, así un pago duplicado que se
+           -- devolvió no baja nada.
+           CASE WHEN k.reintegrado <= 0 OR COALESCE(o.total, 0) <= 0 THEN 1
+                ELSE LEAST(GREATEST((k.pagado - k.reintegrado) / o.total, 0), 1) END AS queda,
+           (o.status IN ('cancelado', 'reintegrado') OR (k.reintegrado > 0 AND k.pagado - k.reintegrado <= 0.01)) AS anulada,
            CASE WHEN o.entregado_en IS NOT NULL
                 THEN o.entregado_en + make_interval(days => (SELECT (cfg->>'dias_de_espera')::int FROM c)) END AS libera,
            EXISTS (SELECT 1 FROM public.arrepentimientos a WHERE a.order_id = o.id AND a.estado IN ('recibido', 'en_proceso')) AS arrepentimiento
-    FROM o JOIN montos m ON m.id = o.id
+    FROM o JOIN montos m ON m.id = o.id JOIN cobros k ON k.id = o.id
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(round(m.productos * GREATEST(1 - COALESCE(o.discount_amount, 0) / NULLIF(m.bruto, 0), 0), 2), 0) AS en_productos
+    ) p
+  ),
+  -- Una compra anulada muestra lo que había sumado (tachado en las pantallas); una con reintegro parcial, lo que queda.
+  final AS (
+    SELECT k.*, round(k.base_del_pedido * CASE WHEN k.anulada THEN 1 ELSE k.queda END, 2) AS base_final
+    FROM calculado k
   )
   SELECT k.creador_id, k.order_id, k.numero, k.fecha,
          CASE
-           WHEN k.status IN ('cancelado', 'reintegrado') THEN 'anulada'
+           WHEN k.anulada THEN 'anulada'
            WHEN k.status = 'entregado' AND k.libera <= now() AND NOT k.arrepentimiento THEN 'disponible'
            ELSE 'pendiente'
          END AS estado,
-         k.modalidad, k.porcentaje, COALESCE(k.base, 0) AS base,
-         round(COALESCE(k.base, 0) * k.porcentaje / 100, 2) AS monto,
+         k.modalidad, k.porcentaje, k.base_final AS base,
+         round(k.base_final * k.porcentaje / 100, 2) AS monto,
          k.libera AS disponible_desde,
-         CASE WHEN k.libera IS NOT NULL THEN date_trunc('month', k.libera AT TIME ZONE 'America/Argentina/Buenos_Aires')::date END AS mes
-  FROM calculado k;
+         CASE WHEN k.libera IS NOT NULL THEN date_trunc('month', k.libera AT TIME ZONE 'America/Argentina/Buenos_Aires')::date END AS mes,
+         k.sin_comision,
+         (NOT k.anulada AND k.queda < 1) AS reintegro_parcial
+  FROM final k;
 $function$;
 
 -- Un canje gasta crédito mientras su cupón está usado o todavía vigente; si venció sin usarse, el crédito vuelve.
@@ -163,6 +221,32 @@ CREATE OR REPLACE FUNCTION public.creadores_resumen_de(p_creador uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $function$
   WITH v AS (SELECT * FROM public.creadores_ventas(p_creador)),
   pagos AS (SELECT * FROM public.creadores_pagos WHERE creador_id = p_creador),
+  -- Un mes por fila: lo que generó la comisión que se liberó ese mes y si ya se pagó.
+  meses AS (
+    SELECT m.mes, m.generado, p.monto AS pagado, p.pagado_en, p.nota,
+           m.mes < date_trunc('month', now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date AS cerrado
+    FROM (
+      SELECT mes, sum(monto) AS generado FROM v WHERE modalidad = 'comision' AND estado = 'disponible' GROUP BY mes
+      UNION
+      SELECT periodo, 0 FROM pagos WHERE periodo NOT IN (SELECT mes FROM v WHERE modalidad = 'comision' AND estado = 'disponible')
+    ) m
+    LEFT JOIN pagos p ON p.periodo = m.mes
+  ),
+  -- Lo que los meses ya pagados generan hoy contra lo que se pagó por ellos. Negativo: se pagó de más (una compra se
+  -- devolvió después del pago). Positivo: quedó algo sin pagar (una compra se liberó después del pago).
+  ajuste AS (SELECT COALESCE(sum(generado - pagado), 0) AS monto FROM meses WHERE pagado IS NOT NULL),
+  -- Cuánto hay que pagar por cada mes cerrado y sin pagar: lo que generó, con ese ajuste repartido desde el mes más
+  -- viejo. Así lo pagado de más se descuenta de los pagos que siguen, y lo que faltó se suma al primero.
+  sin_pagar AS (
+    SELECT mes, generado, sum(generado) OVER (ORDER BY mes) AS acumulado, row_number() OVER (ORDER BY mes) AS orden
+    FROM meses WHERE pagado IS NULL AND cerrado AND generado > 0
+  ),
+  a_pagar AS (
+    SELECT s.mes,
+           GREATEST(s.acumulado + a.monto, 0)
+             - CASE WHEN s.orden = 1 THEN 0 ELSE GREATEST(s.acumulado - s.generado + a.monto, 0) END AS monto
+    FROM sin_pagar s CROSS JOIN ajuste a
+  ),
   t AS (
     SELECT
       COALESCE((SELECT sum(monto) FROM v WHERE modalidad = 'credito' AND estado = 'disponible'), 0) AS credito_ganado,
@@ -186,22 +270,18 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $
     'comision_pagada', t.comision_pagada,
     'comision_a_pagar', t.comision_ganada - t.comision_pagada,
     'proxima_liberacion', (SELECT min(disponible_desde) FROM v WHERE estado = 'pendiente' AND disponible_desde > now()),
-    -- Un mes por fila: lo que generó la comisión que se liberó ese mes y si ya se pagó.
     'meses', COALESCE((
       SELECT jsonb_agg(jsonb_build_object(
           'mes', m.mes,
           'generado', m.generado,
-          'pagado', p.monto,
-          'pagado_en', p.pagado_en,
-          'nota', p.nota,
-          'cerrado', m.mes < date_trunc('month', now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
+          'pagado', m.pagado,
+          'pagado_en', m.pagado_en,
+          'nota', m.nota,
+          'cerrado', m.cerrado,
+          -- Solo en los meses cerrados y sin pagar: lo que hay que transferir si se paga ese mes.
+          'a_pagar', ap.monto
         ) ORDER BY m.mes DESC)
-      FROM (
-        SELECT mes, sum(monto) AS generado FROM v WHERE modalidad = 'comision' AND estado = 'disponible' GROUP BY mes
-        UNION
-        SELECT periodo, 0 FROM pagos WHERE periodo NOT IN (SELECT mes FROM v WHERE modalidad = 'comision' AND estado = 'disponible')
-      ) m
-      LEFT JOIN pagos p ON p.periodo = m.mes
+      FROM meses m LEFT JOIN a_pagar ap ON ap.mes = m.mes
     ), '[]'::jsonb)
   )
   FROM t;
@@ -241,13 +321,15 @@ BEGIN
       'nombre', cr.nombre, 'codigo', cr.codigo, 'modalidad', cr.modalidad, 'activo', cr.activo AND (cfg->>'activo')::boolean,
       'porcentaje_credito', cr.porcentaje_credito, 'porcentaje_comision', cr.porcentaje_comision
     ),
-    'programa', jsonb_build_object('dias_de_espera', (cfg->>'dias_de_espera')::int, 'dias_del_cupon', (cfg->>'dias_del_cupon')::int),
+    'programa', jsonb_build_object('dias_de_espera', (cfg->>'dias_de_espera')::int, 'dias_del_cupon', (cfg->>'dias_del_cupon')::int,
+                                   'oferta_maxima', (cfg->>'oferta_maxima')::numeric),
     'resumen', public.creadores_resumen_de(cr.id),
-    -- Sin datos del comprador: fecha, número, estado y lo que sumó.
+    -- Sin datos del comprador ni de lo que compró: fecha, número, estado y lo que sumó.
     'compras', COALESCE((
       SELECT jsonb_agg(jsonb_build_object(
           'numero', v.numero, 'fecha', v.fecha, 'estado', v.estado, 'modalidad', v.modalidad, 'porcentaje', v.porcentaje,
-          'base', v.base, 'monto', v.monto, 'disponible_desde', v.disponible_desde
+          'base', v.base, 'monto', v.monto, 'disponible_desde', v.disponible_desde,
+          'sin_comision', v.sin_comision, 'reintegro_parcial', v.reintegro_parcial
         ) ORDER BY v.fecha DESC)
       FROM (SELECT * FROM public.creadores_ventas(cr.id) ORDER BY fecha DESC LIMIT 200) v
     ), '[]'::jsonb),
@@ -372,10 +454,12 @@ BEGIN
     'porcentaje_credito', LEAST(GREATEST(COALESCE((p_valor->>'porcentaje_credito')::numeric, 3), 0), 50),
     'porcentaje_comision', LEAST(GREATEST(COALESCE((p_valor->>'porcentaje_comision')::numeric, 2), 0), 50),
     'dias_de_espera', LEAST(GREATEST(COALESCE((p_valor->>'dias_de_espera')::int, 10), 0), 90),
-    'dias_del_cupon', LEAST(GREATEST(COALESCE((p_valor->>'dias_del_cupon')::int, 90), 1), 365)
+    'dias_del_cupon', LEAST(GREATEST(COALESCE((p_valor->>'dias_del_cupon')::int, 90), 1), 365),
+    'oferta_maxima', LEAST(GREATEST(COALESCE((p_valor->>'oferta_maxima')::numeric, 5), 0), 100),
+    'tope_sobre_ganancia', LEAST(GREATEST(COALESCE((p_valor->>'tope_sobre_ganancia')::numeric, 60), 1), 100)
   );
   INSERT INTO public.tienda_configuracion (clave, valor, descripcion, actualizado_en, actualizado_por)
-  VALUES ('programa_de_creadores', v, 'Creadores: porcentajes por defecto para crédito y comisión, días de espera desde la entrega y días para usar el cupón del crédito.', now(), auth.uid())
+  VALUES ('programa_de_creadores', v, 'Creadores: porcentajes por defecto para crédito y comisión, días de espera desde la entrega, días para usar el cupón del crédito, oferta máxima que suma y tope de la comisión sobre la ganancia de un producto.', now(), auth.uid())
   ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor, actualizado_en = now(), actualizado_por = auth.uid();
   RETURN public.creadores_config();
 END;
@@ -455,7 +539,8 @@ BEGIN
   RETURN COALESCE((
     SELECT jsonb_agg(jsonb_build_object(
         'order_id', v.order_id, 'numero', v.numero, 'fecha', v.fecha, 'estado', v.estado, 'modalidad', v.modalidad,
-        'porcentaje', v.porcentaje, 'base', v.base, 'monto', v.monto, 'disponible_desde', v.disponible_desde
+        'porcentaje', v.porcentaje, 'base', v.base, 'monto', v.monto, 'disponible_desde', v.disponible_desde,
+        'sin_comision', v.sin_comision, 'reintegro_parcial', v.reintegro_parcial
       ) ORDER BY v.fecha DESC)
     FROM (SELECT * FROM public.creadores_ventas(p_creador) ORDER BY fecha DESC LIMIT 500) v
   ), '[]'::jsonb);
@@ -463,7 +548,9 @@ END;
 $function$;
 GRANT EXECUTE ON FUNCTION public.tienda_compras_de_creador(uuid) TO authenticated;
 
--- Marcar pagada la comisión de un mes cerrado: guarda lo que generó ese mes en ese momento.
+-- Marcar pagada la comisión de un mes cerrado: guarda lo que hay que pagar por ese mes en ese momento, es decir lo
+-- que generó con el ajuste de los meses ya pagados (creadores_resumen_de). Si lo pagado de más antes lo cubre entero,
+-- el mes queda pagado con cero: no hay nada que transferir.
 CREATE OR REPLACE FUNCTION public.tienda_marcar_pago_de_creador(p_creador uuid, p_mes date, p_nota text DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $function$
 DECLARE
@@ -480,9 +567,10 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.creadores_pagos WHERE creador_id = p_creador AND periodo = v_mes) THEN
     RAISE EXCEPTION 'Ese mes ya está marcado como pagado.' USING ERRCODE = 'P0001';
   END IF;
-  SELECT COALESCE(sum(monto), 0) INTO v_monto
-  FROM public.creadores_ventas(p_creador) WHERE modalidad = 'comision' AND estado = 'disponible' AND mes = v_mes;
-  IF v_monto <= 0 THEN
+  SELECT (m->>'a_pagar')::numeric INTO v_monto
+  FROM jsonb_array_elements(public.creadores_resumen_de(p_creador)->'meses') m
+  WHERE (m->>'mes')::date = v_mes;
+  IF v_monto IS NULL THEN
     RAISE EXCEPTION 'Ese mes no tiene comisión para pagar.' USING ERRCODE = 'P0001';
   END IF;
   INSERT INTO public.creadores_pagos (creador_id, periodo, monto, nota, pagado_por)

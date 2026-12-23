@@ -4,8 +4,8 @@ import { supabase } from "@/lib/supabase";
 
 /**
  * Programa de creadores (migración 178). Cada creador tiene un código; una compra hecha con su código le suma crédito
- * para comprar en Teqo o una comisión en efectivo, según lo que elija. Todo lo calcula la base: acá solo se lee y se
- * muestra. El creador ve sus números en Mi cuenta › Creadores, con la sesión del email que tiene cargado en el panel.
+ * para comprar en Teqo o una comisión en efectivo, según lo que elija. Sobre cuánto suma cada compra lo fija el servidor
+ * al crearla (api/_tienda/checkout.ts) y el resto lo calcula la base: acá solo se lee y se muestra. El creador ve sus números en Mi cuenta › Creadores, con la sesión del email que tiene cargado en el panel.
  */
 
 export type Modalidad = "credito" | "comision";
@@ -18,6 +18,11 @@ export interface MesDeComision {
   pagado_en: string | null;
   nota: string | null;
   cerrado: boolean;
+  /**
+   * Solo en un mes cerrado y sin pagar: lo que hay que pagar por ese mes. Es lo generado con el ajuste de los meses ya
+   * pagados (menos, si después del pago se devolvió una compra; más, si una compra se liberó después).
+   */
+  a_pagar: number | null;
 }
 
 export interface ResumenDeCreador {
@@ -44,6 +49,10 @@ export interface CompraConCodigo {
   base: number;
   monto: number;
   disponible_desde: string | null;
+  /** Cuántos productos de la compra no sumaron, por estar en oferta o en liquidación. */
+  sin_comision: number;
+  /** Se devolvió una parte de la compra: suma solo por lo que quedó cobrado. */
+  reintegro_parcial: boolean;
 }
 
 export interface CanjeDeCredito {
@@ -64,7 +73,7 @@ export interface MiProgramaDeCreador {
     porcentaje_credito: number;
     porcentaje_comision: number;
   };
-  programa: { dias_de_espera: number; dias_del_cupon: number };
+  programa: { dias_de_espera: number; dias_del_cupon: number; oferta_maxima: number };
   resumen: ResumenDeCreador;
   compras: CompraConCodigo[];
   canjes: CanjeDeCredito[];

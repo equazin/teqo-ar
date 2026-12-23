@@ -334,8 +334,9 @@ export const pedidoDeLaTiendaSchema = z.object({
   }),
   medio_pago: z.enum(["mercadopago", "mercadopago_cuotas", "transferencia", "mobbex", "openpay"]),
   cupon: optionalTrimmedString(40),
-  // El código de un creador (programa de creadores, migración 178): no descuenta nada al comprador.
-  codigo_creador: optionalTrimmedString(20),
+  // El código de un creador (programa de creadores, migración 178): no descuenta nada al comprador. Los códigos
+  // tienen hasta 20 caracteres; uno más largo no frena la compra acá: el checkout lo toma como un código que no existe.
+  codigo_creador: optionalTrimmedString(100),
   notas: optionalTrimmedString(300),
   // Si el carrito lleva productos en preventa: la fecha de despacho que el comprador vio y aceptó. Si la real es
   // posterior, o no aceptó ninguna, el servidor no crea el pedido y le devuelve la fecha para que la confirme.

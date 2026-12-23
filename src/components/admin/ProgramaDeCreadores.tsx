@@ -26,6 +26,14 @@ const porcentaje = (n: number) => `${new Intl.NumberFormat("es-AR", { maximumFra
 
 const ESTADOS: Record<CompraDelPanel["estado"], string> = { pendiente: "Pendiente", disponible: "Liberada", anulada: "Anulada" };
 
+/** En un mes sin pagar: cuánto hay que pagar, si no es lo mismo que generó (se ajusta por los meses ya pagados). */
+function ajusteDelMes(m: { generado: number; pagado: number | null; a_pagar?: number | null }): string {
+  if (m.pagado !== null || m.a_pagar === null || m.a_pagar === undefined || Number(m.a_pagar) === Number(m.generado)) return "";
+  return Number(m.a_pagar) < Number(m.generado)
+    ? ` · a pagar ${pesos(Number(m.a_pagar))}: se descuenta lo que ya cobró de más`
+    : ` · a pagar ${pesos(Number(m.a_pagar))}: suma lo que quedó sin pagar de un mes anterior`;
+}
+
 function Reglas({ inicial, alGuardar }: { inicial: ReglasDeCreadores; alGuardar: (r: ReglasDeCreadores) => void }) {
   const [r, setR] = useState(inicial);
   const [guardando, setGuardando] = useState(false);
@@ -49,6 +57,8 @@ function Reglas({ inicial, alGuardar }: { inicial: ReglasDeCreadores; alGuardar:
     { clave: "porcentaje_comision", etiqueta: "Comisión por defecto (%)", ayuda: "Para los creadores nuevos.", paso: "0.5" },
     { clave: "dias_de_espera", etiqueta: "Días desde la entrega hasta liberar", ayuda: "10 = plazo de arrepentimiento." },
     { clave: "dias_del_cupon", etiqueta: "Días para usar el cupón del crédito", ayuda: "Si vence sin usarse, el crédito vuelve." },
+    { clave: "oferta_maxima", etiqueta: "Oferta máxima que suma (%)", ayuda: "Un producto con más oferta que esta no suma.", paso: "0.5" },
+    { clave: "tope_sobre_ganancia", etiqueta: "Tope de la comisión sobre la ganancia (%)", ayuda: "Si la comisión de un producto lo pasa, ese producto no suma." },
   ];
 
   return (
@@ -56,14 +66,15 @@ function Reglas({ inicial, alGuardar }: { inicial: ReglasDeCreadores; alGuardar:
       <div>
         <h3 className="text-base font-bold">Reglas</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          Cuenta lo pagado en productos, sin envío ni servicios y después del cupón. Los porcentajes de cada creador se cambian en su ficha.
+          Cuenta el precio de contado de los productos, pague como pague el comprador, sin envío ni servicios y después del cupón. Una devolución parcial baja lo
+          que sumó en la misma proporción. Los porcentajes de cada creador se cambian en su ficha.
         </p>
       </div>
       <label className="flex items-center gap-2 text-sm font-medium">
         <input type="checkbox" checked={r.activo} onChange={(e) => setR({ ...r, activo: e.target.checked })} />
         Programa activo (el checkout acepta los códigos y las compras suman)
       </label>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {campos.map((c) => (
           <label key={c.clave} className="space-y-1 text-sm">
             <span className="font-medium">{c.etiqueta}</span>
@@ -209,7 +220,13 @@ function FichaDeCreador({ creador, reglas, alCambiar }: { creador: CreadorDelPan
   }
 
   async function pagar(mes: string, monto: number) {
-    const nota = window.prompt(`Marcar pagados ${pesos(monto)} a ${creador.nombre} por ${nombreDelMes.format(new Date(mes))}. Nota opcional (por ejemplo, cómo se pagó):`, "");
+    const nombre = nombreDelMes.format(new Date(mes));
+    const nota = window.prompt(
+      monto > 0
+        ? `Marcar pagados ${pesos(monto)} a ${creador.nombre} por ${nombre}. Nota opcional (por ejemplo, cómo se pagó):`
+        : `Marcar ${nombre} como pagado sin transferir nada: lo cubre lo que ${creador.nombre} ya cobró de más. Nota opcional:`,
+      "",
+    );
     if (nota === null) return;
     setProcesando(mes);
     try {
@@ -301,9 +318,10 @@ function FichaDeCreador({ creador, reglas, alCambiar }: { creador: CreadorDelPan
                   <p className="font-medium first-letter:uppercase">{nombreDelMes.format(new Date(m.mes))}</p>
                   <p className="text-xs text-muted-foreground">
                     Generado {pesos(m.generado)}
+                    {ajusteDelMes(m)}
                     {m.pagado !== null && m.pagado_en ? ` · pagado ${pesos(m.pagado)} el ${fecha.format(new Date(m.pagado_en))}` : ""}
                     {m.nota ? ` · ${m.nota}` : ""}
-                    {m.pagado !== null && Number(m.pagado) !== Number(m.generado) ? " · cambió después del pago (una compra se anuló)" : ""}
+                    {m.pagado !== null && Number(m.pagado) !== Number(m.generado) ? " · no coincide con lo generado: la diferencia se ajusta en los otros pagos" : ""}
                   </p>
                 </div>
                 {m.pagado !== null ? (
@@ -311,7 +329,7 @@ function FichaDeCreador({ creador, reglas, alCambiar }: { creador: CreadorDelPan
                     Deshacer pago
                   </Button>
                 ) : m.cerrado && Number(m.generado) > 0 ? (
-                  <Button size="sm" disabled={procesando === m.mes} onClick={() => void pagar(m.mes, Number(m.generado))}>
+                  <Button size="sm" disabled={procesando === m.mes} onClick={() => void pagar(m.mes, Number(m.a_pagar ?? m.generado))}>
                     Marcar pagado
                   </Button>
                 ) : (
@@ -342,8 +360,10 @@ function FichaDeCreador({ creador, reglas, alCambiar }: { creador: CreadorDelPan
                     </p>
                     <p className="text-xs text-muted-foreground">
                       {ESTADOS[k.estado]}
-                      {k.estado === "pendiente" && k.disponible_desde ? ` hasta el ${fecha.format(new Date(k.disponible_desde))}` : ""} · {pesos(k.base)} en productos ·{" "}
-                      {k.modalidad === "credito" ? "crédito" : "comisión"} {porcentaje(k.porcentaje)}
+                      {k.estado === "pendiente" && k.disponible_desde ? ` hasta el ${fecha.format(new Date(k.disponible_desde))}` : ""} · {pesos(k.base)} a precio de
+                      contado · {k.modalidad === "credito" ? "crédito" : "comisión"} {porcentaje(k.porcentaje)}
+                      {Number(k.sin_comision) > 0 ? ` · ${Number(k.sin_comision) === 1 ? "1 producto no suma" : `${k.sin_comision} productos no suman`}` : ""}
+                      {k.reintegro_parcial ? " · con reintegro parcial" : ""}
                     </p>
                   </div>
                   <span className={k.estado === "anulada" ? "font-bold tabular-nums text-muted-foreground line-through" : "font-bold tabular-nums"}>{pesos(k.monto)}</span>

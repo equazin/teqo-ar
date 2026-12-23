@@ -9,6 +9,10 @@ export interface ReglasDeCreadores {
   porcentaje_comision: number;
   dias_de_espera: number;
   dias_del_cupon: number;
+  /** Un producto con más oferta que esta no suma (%). */
+  oferta_maxima: number;
+  /** La comisión de un producto no se lleva más que esta parte de lo que deja (%); si la pasa, ese producto no suma. */
+  tope_sobre_ganancia: number;
 }
 
 export interface CreadorDelPanel {
