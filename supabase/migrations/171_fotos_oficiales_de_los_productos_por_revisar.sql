@@ -11,8 +11,14 @@
 --     El código del producto (sku) tiene que coincidir, por si el número cambió de dueño.
 --   · En los productos que reciben fotos la lista para revisar queda resuelta como lo hace el panel: las
 --     sugerencias que se usaron quedan aprobadas y las demás descartadas, con su anotación en el registro.
+--   · Se comprueba sola: en la base de la tienda, si alguno de los 42 productos no queda con foto, la migración
+--     falla entera, no cambia nada y dice cuáles son.
 -- Se aplica después de publicar los archivos en la tienda. Idempotente.
 -- =============================================================================
+
+-- Si otra operación tiene tomadas las filas de estos productos, la migración no se queda esperando: a los 8 segundos
+-- falla y no cambia nada.
+SET LOCAL lock_timeout = '8s';
 
 WITH fotos (id, sku, lista) AS (
   VALUES
@@ -103,3 +109,73 @@ INSERT INTO public.image_processing_log (product_id, source, image_url, score, a
 SELECT product_id, source, image_url, score, 'approved' FROM aprobadas
 UNION ALL
 SELECT product_id, source, image_url, score, 'rejected' FROM descartadas;
+
+-- Comprobación. En la base de la tienda (la que tiene estos productos) los 42 tienen que quedar con foto, sea la de
+-- esta migración o una que ya tenían. Si alguno no existe o cambió de código, la migración falla entera, no cambia
+-- nada y dice cuáles son. En una base que no tiene estos productos (una nueva o de pruebas) no hay nada que comprobar.
+DO $$
+DECLARE
+  v_presentes integer;
+  v_faltan    text;
+BEGIN
+  WITH esperados (id, sku) AS (
+    VALUES
+      (3065, '90MB1500-M0EAY0'),
+      (3081, '90MB1J10-M0EAY0'),
+      (3091, '90MB1LV0-M0EAY0'),
+      (3085, '90MB1J20-M0EAY0'),
+      (3092, '90MB1LU0-M0EAY0'),
+      (3099, '90MB1LW0-M0EAY0'),
+      (3078, '90MB1I70-M0EAY0'),
+      (3082, '90MB1IY0-M0EAY0'),
+      (3103, '90MB1MZ0-M0EAY0'),
+      (3077, '90MB1IM0-M0EAY0'),
+      (3098, '90MB1LC0-M0EAY0'),
+      (3106, '90MB1JS0-M0EAY0'),
+      (3083, '90MB1N10-M0EAY0'),
+      (3079, '90MB1JV0-M0EAY0'),
+      (3080, '90MB1K00-M0EAY0'),
+      (3088, '90MB1LP0-M0EAY0'),
+      (3112, '90MB1FV0-M0EAY0'),
+      (3042, '90LM0880-B01OY1'),
+      (3059, '90LM0C20-B011Y1'),
+      (3026, '90LM05L1-B013Y0'),
+      (3060, '90LM0AL0-B01KY1'),
+      (3033, '90YV0MR0-M0AA00'),
+      (3037, '912-V536-022'),
+      (3036, '912-V535-084'),
+      (3021, '912-V397-1008'),
+      (3055, '912-V535-218'),
+      (3061, '912-V550-012'),
+      (3034, '912-V532-289'),
+      (3114, '911-7E81-002'),
+      (3090, '911-7E76-002'),
+      (3109, '911-7E70-011'),
+      (3089, '911-7E64-001'),
+      (3049, '9S6-3CE51T-049'),
+      (3104, '911-7E76-001'),
+      (2522, '21SD0007AR'),
+      (2521, '21S7000HAR'),
+      (3058, '64BEKAR1AR'),
+      (3087, 'AX4U32008G16A-SBKD35'),
+      (3111, 'AX5U5600C4616G-SLABRBK'),
+      (3039, 'GV-N5070EAGLE OC-12GD'),
+      (3050, '9U5C1AA'),
+      (3027, 'NHC-B100')
+  ),
+  estado AS (
+    SELECT e.id,
+           EXISTS (SELECT 1 FROM public.products p WHERE p.id = e.id AND p.sku = e.sku) AS presente,
+           EXISTS (SELECT 1 FROM public.products p
+                    WHERE p.id = e.id AND p.sku = e.sku AND public.tienda_tiene_foto(p.image, p.images)) AS con_foto
+    FROM esperados e
+  )
+  SELECT count(*) FILTER (WHERE presente), string_agg(id::text, ', ' ORDER BY id) FILTER (WHERE NOT con_foto)
+    INTO v_presentes, v_faltan
+  FROM estado;
+
+  IF v_presentes > 0 AND v_faltan IS NOT NULL THEN
+    RAISE EXCEPTION 'Migración 171: estos productos no quedaron con foto porque no existen o cambió su código: %. No se cambia nada.', v_faltan;
+  END IF;
+END;
+$$;
