@@ -8,6 +8,7 @@ import { BotonDeWhatsApp } from "./BotonDeWhatsApp";
 import { AsesoramientoGamer } from "./AsesoramientoGamer";
 import { CarritoLateral } from "./CarritoLateral";
 import { anotarPosiciones, posicionGuardada, volverALaPosicion } from "@/lib/tienda/posicion";
+import { useCodigoDeCreadorDelEnlace } from "@/lib/tienda/creadores";
 import { terminarVistaPrevia } from "@/components/RouteLoading";
 import { useBarraDeCompraVisible } from "@/lib/tienda/barrasFijas";
 import { useEsCelular } from "@/lib/tienda/pantalla";
@@ -33,6 +34,8 @@ export function Tienda({ children }: { children: ReactNode }) {
   const hayBarraDeCompra = useBarraDeCompraVisible();
   const celular = useEsCelular();
   const conBarraAlPie = hayBarraDeCompra && celular;
+  // El enlace de un creador (?creador=CODIGO) deja su código listo para el checkout.
+  useCodigoDeCreadorDelEnlace();
 
   // Cada página arranca arriba, salvo que la dirección apunte a una parte de la página ("/ayuda#contacto"): ahí se
   // lleva esa parte a la vista. Un cambio que no es de página ni nombra una parte que exista no mueve nada.

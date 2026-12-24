@@ -8,8 +8,10 @@ import { IngresoALaCuenta } from "@/components/tienda/cuenta/IngresoALaCuenta";
 import { MisCompras } from "@/components/tienda/cuenta/MisCompras";
 import { MisCupones } from "@/components/tienda/cuenta/MisCupones";
 import { MisPuntos } from "@/components/tienda/cuenta/MisPuntos";
+import { MiSeccionDeCreador } from "@/components/tienda/cuenta/MiSeccionDeCreador";
 import { PrivacidadDeDatos } from "@/components/tienda/cuenta/PrivacidadDeDatos";
 import { useAuth } from "@/context/AuthContext";
+import { miProgramaDeCreador, type MiProgramaDeCreador } from "@/lib/tienda/creadores";
 import { usarSeo } from "@/lib/tienda/seo";
 import { cn } from "@/lib/utils";
 
@@ -17,6 +19,8 @@ const SECCIONES = [
   { id: "compras", nombre: "Mis compras" },
   { id: "puntos", nombre: "Puntos" },
   { id: "cupones", nombre: "Cupones" },
+  // Solo aparece si el email de la cuenta es de un creador.
+  { id: "creadores", nombre: "Creadores" },
   { id: "datos", nombre: "Mis datos" },
   { id: "clave", nombre: "Contraseña" },
   { id: "privacidad", nombre: "Privacidad" },
@@ -40,6 +44,25 @@ export default function Cuenta() {
   // Llegó desde el enlace de "Olvidé mi contraseña": la sesión ya está abierta y falta elegir la contraseña.
   const recuperando = parametros.get("recuperar") === "1";
   const [seccion, setSeccion] = useState<Seccion>(cupon ? "cupones" : pedida && SECCIONES.some((s) => s.id === pedida) ? pedida : "compras");
+
+  // La sección de creadores, si el email de la cuenta es el de un creador.
+  const [creador, setCreador] = useState<MiProgramaDeCreador | null>(null);
+  useEffect(() => {
+    if (!user) {
+      setCreador(null);
+      return;
+    }
+    let cancelado = false;
+    miProgramaDeCreador()
+      .then((datos) => {
+        if (!cancelado) setCreador(datos);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelado = true;
+    };
+  }, [user]);
+  const secciones = SECCIONES.filter((s) => s.id !== "creadores" || creador);
 
   // Si llegó desde el checkout, vuelve ahí apenas entra.
   useEffect(() => {
@@ -94,7 +117,7 @@ export default function Cuenta() {
         </div>
 
         <nav aria-label="Secciones de la cuenta" className="flex flex-wrap gap-2">
-          {SECCIONES.map((s) => (
+          {secciones.map((s) => (
             <button
               key={s.id}
               type="button"
@@ -113,6 +136,7 @@ export default function Cuenta() {
         {seccion === "compras" && <MisCompras />}
         {seccion === "puntos" && <MisPuntos alVerCupones={() => elegir("cupones")} />}
         {seccion === "cupones" && <MisCupones cuponInicial={cupon} />}
+        {seccion === "creadores" && creador && <MiSeccionDeCreador datos={creador} alVerCupones={() => elegir("cupones")} />}
         {seccion === "datos" && <FormularioDeMisDatos userId={user.id} />}
         {seccion === "clave" && <CambiarClave recuperando={recuperando} />}
         {seccion === "privacidad" && <PrivacidadDeDatos />}

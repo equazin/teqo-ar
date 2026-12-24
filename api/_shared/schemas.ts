@@ -334,6 +334,9 @@ export const pedidoDeLaTiendaSchema = z.object({
   }),
   medio_pago: z.enum(["mercadopago", "mercadopago_cuotas", "transferencia", "mobbex", "openpay"]),
   cupon: optionalTrimmedString(40),
+  // El código de un creador (programa de creadores, migración 178): no descuenta nada al comprador. Los códigos
+  // tienen hasta 20 caracteres; uno más largo no frena la compra acá: el checkout lo toma como un código que no existe.
+  codigo_creador: optionalTrimmedString(100),
   notas: optionalTrimmedString(300),
   // Si el carrito lleva productos en preventa: la fecha de despacho que el comprador vio y aceptó. Si la real es
   // posterior, o no aceptó ninguna, el servidor no crea el pedido y le devuelve la fecha para que la confirme.
@@ -345,7 +348,7 @@ export type PedidoDeLaTienda = z.infer<typeof pedidoDeLaTiendaSchema>;
 // ── Pedido cargado desde el panel (Ventas › Pagos › Cargar un pedido) ────────
 // Un comprador sin cuenta que arregló la compra por otro lado: alcanza con su email y su nombre. El teléfono y el
 // documento se piden si se tienen (el transporte y la factura los usan). La dirección sigue haciendo falta para enviar.
-export const pedidoDelPanelSchema = pedidoDeLaTiendaSchema.omit({ cupon: true, comprador: true }).extend({
+export const pedidoDelPanelSchema = pedidoDeLaTiendaSchema.omit({ cupon: true, codigo_creador: true, comprador: true }).extend({
   comprador: z.object({
     nombre: z.string().trim().min(3).max(120),
     email: z.string().trim().email().max(320),

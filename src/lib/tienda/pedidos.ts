@@ -51,6 +51,8 @@ export interface PedidoNuevo {
   envio: DireccionDeEnvio;
   medio_pago: MedioDePago;
   cupon?: string;
+  /** El código de un creador (programa de creadores): no descuenta nada. */
+  codigo_creador?: string;
   notas?: string;
   /** Con productos en preventa: la fecha de despacho que el comprador vio y aceptó ("2027-01-15"). */
   preventa_aceptada?: string;

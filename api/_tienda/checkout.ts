@@ -65,6 +65,8 @@ interface ProductoParaVender {
   stock: number;
   stock_reserved: number | null;
   precio_final_ars: number | null;
+  /** Solo si hoy está en oferta: el precio sin la oferta. */
+  precio_lista_ars?: number | null;
   iva_rate: number | null;
   weight_kg: number | null;
   cost_price: number | null;
@@ -138,6 +140,180 @@ async function categoriasConHijas(supabase: ReturnType<typeof getSupabaseAdmin>,
 }
 
 const aDosDecimales = (n: number): number => Math.round(n * 100) / 100;
+
+/** Lo que la compra guarda del creador cuyo código usó el comprador (programa de creadores, migración 178). */
+export interface CreadorDeLaCompra {
+  creador_id: string;
+  creador_modalidad: "credito" | "comision";
+  creador_porcentaje: number;
+}
+
+/** Las reglas generales del programa que deciden sobre cuánto suma una compra. */
+export interface ReglasDeCreadores {
+  /** Un producto con más oferta que esta no suma (en %). */
+  ofertaMaxima: number;
+  /** La comisión de un producto no se lleva más que esta parte de lo que deja (en %). */
+  topeSobreGanancia: number;
+}
+
+/** Las reglas como están guardadas en la configuración, con los mismos límites y valores por defecto que la base. */
+export function reglasDeCreadores(valor: unknown): ReglasDeCreadores {
+  const v = (valor && typeof valor === "object" ? valor : {}) as { oferta_maxima?: unknown; tope_sobre_ganancia?: unknown };
+  const numero = (crudo: unknown, porDefecto: number, minimo: number, maximo: number): number => {
+    const n = crudo === null || crudo === undefined || crudo === "" ? NaN : Number(crudo);
+    return Number.isFinite(n) ? Math.min(Math.max(n, minimo), maximo) : porDefecto;
+  };
+  return { ofertaMaxima: numero(v.oferta_maxima, 5, 0, 100), topeSobreGanancia: numero(v.tope_sobre_ganancia, 60, 1, 100) };
+}
+
+/**
+ * El creador de un código, con la modalidad y el porcentaje de este momento (la compra los guarda así) y las reglas
+ * del programa. Sin código, null. Un código que no existe, de un creador en pausa o con el programa apagado tampoco
+ * suma, y la compra sigue igual: el código puede venir cargado desde un enlace de hace semanas, y eso no es motivo para
+ * perder la venta. Lo único que frena es el código propio: un creador no suma por sus compras, y se le avisa.
+ */
+export async function resolverCreador(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  codigo: string | undefined,
+  emails: Array<string | null | undefined>,
+): Promise<{ creador: CreadorDeLaCompra; reglas: ReglasDeCreadores } | null> {
+  const limpio = codigo?.trim().toUpperCase();
+  if (!limpio || !/^[A-Z0-9]{3,20}$/.test(limpio)) return null;
+  type FilaDeCreador = { id: string; email: string; modalidad: string; porcentaje_credito: number | string; porcentaje_comision: number | string; activo: boolean };
+  let c: FilaDeCreador | null;
+  let valor: { activo?: unknown } | null;
+  try {
+    const [{ data: creador, error }, { data: configuracion, error: errorDeConfiguracion }] = await Promise.all([
+      supabase.from("creadores").select("id, email, modalidad, porcentaje_credito, porcentaje_comision, activo").eq("codigo", limpio).maybeSingle(),
+      supabase.from("tienda_configuracion").select("valor").eq("clave", "programa_de_creadores").maybeSingle(),
+    ]);
+    if (error || errorDeConfiguracion) throw new Error((error ?? errorDeConfiguracion)?.message ?? "sin detalle");
+    c = creador as FilaDeCreador | null;
+    valor = ((configuracion as { valor?: unknown } | null)?.valor ?? null) as { activo?: unknown } | null;
+  } catch (e: unknown) {
+    // Si no se puede leer, la compra sigue sin creador: queda en el registro para revisarlo.
+    console.error(`[checkout] No se pudo leer el código de creador ${limpio}:`, e instanceof Error ? e.message : e);
+    return null;
+  }
+  // "activo" como lo lee la base: verdadero solo si está guardado así.
+  const programaActivo = valor?.activo === true || valor?.activo === "true";
+  if (!c || !c.activo || !programaActivo) return null;
+  const propios = emails.filter((e): e is string => Boolean(e)).map((e) => e.trim().toLowerCase());
+  if (propios.includes(String(c.email ?? "").toLowerCase())) throw new Error("Ese es tu código de creador: tus propias compras no suman. Dejalo vacío para seguir.");
+  const modalidad = c.modalidad === "comision" ? "comision" : "credito";
+  const porcentaje = Number(modalidad === "comision" ? c.porcentaje_comision : c.porcentaje_credito);
+  return {
+    creador: { creador_id: c.id, creador_modalidad: modalidad, creador_porcentaje: Number.isFinite(porcentaje) ? porcentaje : 0 },
+    reglas: reglasDeCreadores(valor),
+  };
+}
+
+/** Una línea de producto del pedido, con lo que hace falta para saber si suma para un creador y sobre cuánto. */
+export interface LineaParaElCreador {
+  /** El precio del producto antes del margen del medio de pago (precio_final_ars). */
+  precioBase: number;
+  /** El precio sin la oferta, si hoy está en oferta (precio_lista_ars); null si no. */
+  precioDeLista: number | null;
+  cantidad: number;
+  /** Lo que paga el comprador por unidad, con el medio que eligió. */
+  cobrado: number;
+  /** Lo que cuesta la unidad con IVA, en pesos de hoy; null si no se conoce. */
+  costoConIva: number | null;
+}
+
+/**
+ * Sobre cuánto suma una compra para el creador. Cuenta el precio de contado de cada producto (el del medio de pago más
+ * barato: que el comprador pague en cuotas no suma más), sin los productos con más oferta que la permitida ni aquellos
+ * donde la comisión se llevaría más que el tope de lo que el producto deja, y baja en la misma proporción que el
+ * descuento del pedido. Los servicios y el envío no entran: acá solo llegan líneas de producto.
+ */
+export function baseDelCreador(
+  lineas: LineaParaElCreador[],
+  d: ReglasDeCreadores & { porcentaje: number; margenDeContado: number; redondeo: number; subtotal: number; descuento: number },
+): { base: number; sinComision: number } {
+  const redondeo = Math.max(Number(d.redondeo) || 10, 1);
+  let suma = 0;
+  let sinComision = 0;
+  for (const l of lineas) {
+    // El precio de contado, redondeado como lo muestra la tienda; nunca más que lo que se cobró.
+    const contado = Math.min(Math.round((l.precioBase * (1 + d.margenDeContado / 100)) / redondeo) * redondeo, l.cobrado);
+    // Con más oferta que la permitida. El precio con oferta ya viene redondeado, así que se le da ese medio paso.
+    const enOferta = l.precioDeLista !== null && l.precioDeLista > 0 && l.precioBase < l.precioDeLista * (1 - d.ofertaMaxima / 100) - redondeo / 2 - 0.01;
+    // La red de seguridad: con el costo de hoy, la comisión no se lleva más que el tope de lo que deja el producto.
+    const comision = (contado * d.porcentaje) / 100;
+    const dejaPoco = l.costoConIva !== null && l.costoConIva > 0 && comision > ((contado - l.costoConIva) * d.topeSobreGanancia) / 100 + 0.01;
+    if (enOferta || dejaPoco) {
+      sinComision += 1;
+      continue;
+    }
+    suma += contado * l.cantidad;
+  }
+  const queda = d.subtotal > 0 ? Math.min(Math.max(1 - d.descuento / d.subtotal, 0), 1) : 0;
+  return { base: aDosDecimales(suma * queda), sinComision };
+}
+
+/**
+ * Lo que la compra guarda para el creador además de quién es: sobre cuánto suma y cuántos productos quedaron afuera.
+ * Si no se puede calcular devuelve los dos vacíos y la compra sigue: la cuenta del creador usa entonces lo pagado en
+ * productos (creadores_ventas, migración 178).
+ */
+async function montoParaElCreador(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  calculado: Pick<PedidoCalculado, "paraElCreador" | "redondeo" | "subtotal" | "descuento">,
+  porcentaje: number,
+  reglas: ReglasDeCreadores,
+): Promise<{ creador_base: number | null; creador_sin_comision: number | null }> {
+  try {
+    // El precio de contado es el del medio de pago más barato entre los activos, como en la vista pública de precios.
+    // Sin este dato el monto no se puede calcular: si la lectura falla, se intenta una vez más.
+    const leer = () => supabase.from("medios_de_pago").select("margen_porcentaje").eq("activo", true);
+    let leido = await leer();
+    if (leido.error) leido = await leer();
+    const { data, error } = leido;
+    if (error) throw new Error(error.message);
+    const margenes = ((data ?? []) as Array<{ margen_porcentaje: number | string | null }>).map((m) => Number(m.margen_porcentaje ?? 0)).filter((n) => Number.isFinite(n));
+    if (margenes.length === 0) throw new Error("no hay medios de pago activos");
+    const margenDeContado = Math.min(Math.max(Math.min(...margenes), 0), 500);
+    const { base, sinComision } = baseDelCreador(calculado.paraElCreador, {
+      ...reglas,
+      porcentaje,
+      margenDeContado,
+      redondeo: calculado.redondeo,
+      subtotal: calculado.subtotal,
+      descuento: calculado.descuento,
+    });
+    return { creador_base: base, creador_sin_comision: sinComision };
+  } catch (e: unknown) {
+    console.error("[checkout] No se pudo calcular sobre cuánto suma el creador:", e instanceof Error ? e.message : e);
+    return { creador_base: null, creador_sin_comision: null };
+  }
+}
+
+/** Al editar un pedido cambia lo que lleva: si tiene creador, se vuelve a calcular sobre cuánto suma. Nunca tira. */
+async function recalcularElMontoDelCreador(supabase: ReturnType<typeof getSupabaseAdmin>, orderId: number, calculado: PedidoCalculado): Promise<void> {
+  try {
+    const { data, error } = await supabase.from("orders").select("creador_id, creador_porcentaje").eq("id", orderId).maybeSingle();
+    if (error) throw new Error(error.message);
+    const fila = data as { creador_id?: string | null; creador_porcentaje?: number | string | null } | null;
+    if (!fila?.creador_id) return;
+    const { data: configuracion } = await supabase.from("tienda_configuracion").select("valor").eq("clave", "programa_de_creadores").maybeSingle();
+    // El porcentaje es el que el pedido guardó al crearse, no el que el creador tenga hoy.
+    const monto = await montoParaElCreador(supabase, calculado, Number(fila.creador_porcentaje ?? 0) || 0, reglasDeCreadores((configuracion as { valor?: unknown } | null)?.valor));
+    const { error: errorAlGuardar } = await supabase.from("orders").update(monto).eq("id", orderId);
+    if (errorAlGuardar) throw new Error(errorAlGuardar.message);
+  } catch (e: unknown) {
+    console.error(`[checkout] No se pudo recalcular el monto del creador del pedido ${orderId}:`, e instanceof Error ? e.message : e);
+    // Mejor sin monto guardado que con el de antes de editar: la cuenta del creador usa entonces lo pagado en productos.
+    try {
+      await supabase.from("orders").update({ creador_base: null, creador_sin_comision: null }).eq("id", orderId);
+    } catch {
+      // Ya quedó anotado arriba; la base además nunca cuenta más que lo pagado en productos.
+    }
+  }
+}
+
+/** Los errores que se le muestran tal cual a quien compra; el resto sale como un error genérico. */
+export const esUnErrorDelComprador = (mensaje: string): boolean => /stock|carrito|cupón|cupon|envío|envio|precio|preventa|creador/i.test(mensaje);
 const nombreDe = (p: ProductoParaVender): string => p.name_custom?.trim() || p.name_original?.trim() || p.name;
 
 /** API_ALLOWED_ORIGIN admite varios orígenes separados por coma (el dominio propio y el de vercel.app). */
@@ -191,7 +367,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   } catch (e: unknown) {
     if (e instanceof PreventaSinAceptar) return fail(res, e.message, 409, { preventa_fecha: e.fecha });
     const mensaje = e instanceof Error ? e.message : "No se pudo crear el pedido.";
-    const esDelCliente = /stock|carrito|cupón|cupon|envío|envio|precio|preventa/i.test(mensaje);
+    const esDelCliente = esUnErrorDelComprador(mensaje);
     console.error("[checkout]", mensaje);
     return fail(res, esDelCliente ? mensaje : "No se pudo crear el pedido. Probá de nuevo en un momento.", esDelCliente ? 409 : 500);
   }
@@ -235,6 +411,10 @@ interface PedidoCalculado {
   total: number;
   /** Desde qué fecha se despacha si lleva productos en preventa (la más lejana de sus líneas), o null. */
   preventaFecha: string | null;
+  /** Las líneas de producto, para saber sobre cuánto suma un creador (baseDelCreador). */
+  paraElCreador: LineaParaElCreador[];
+  /** A cuántos pesos redondea la tienda sus precios. */
+  redondeo: number;
 }
 
 /**
@@ -257,7 +437,7 @@ async function calcularPedido(
   // Todo lo que hace falta leer para armar el pedido, en una sola ida a la base.
   const [{ data: medio }, { data: productosCrudos, error: errorProductos }, { data: dolarCrudo }, { data: configuracion }, { data: proveedoresCrudos }, { data: preventasCrudas, error: errorPreventas }] = await Promise.all([
     supabase.from("medios_de_pago").select("id, activo, margen_porcentaje").eq("id", pedido.medio_pago).maybeSingle(),
-    supabase.from("products").select("id, name, name_custom, name_original, sku, active, publicado, stock, stock_reserved, precio_final_ars, iva_rate, weight_kg, cost_price, supplier_multiplier, category_id").in("id", ids),
+    supabase.from("products").select("id, name, name_custom, name_original, sku, active, publicado, stock, stock_reserved, precio_final_ars, precio_lista_ars, iva_rate, weight_kg, cost_price, supplier_multiplier, category_id").in("id", ids),
     supabase.rpc("dolar_vigente"),
     supabase.from("tienda_configuracion").select("clave, valor").in("clave", ["peso_por_defecto_kg", "redondeo_pesos"]),
     // El proveedor de cada producto (el preferido) queda en la línea del pedido: el panel muestra a quién comprarle.
@@ -295,6 +475,7 @@ async function calcularPedido(
   const items: Array<Record<string, unknown>> = [];
   const faltantes: Faltante[] = [];
   const lineasDelEmail: Array<{ nombre: string; cantidad: number; precioFinal: number }> = [];
+  const paraElCreador: LineaParaElCreador[] = [];
   let subtotal = 0;
   // Lo que suma cada categoría: un cupón puede valer solo para algunas.
   const subtotalPorCategoria = new Map<number, number>();
@@ -352,6 +533,13 @@ async function calcularPedido(
       proveedor: proveedorDe.get(p.id)?.nombre ?? null,
     });
     lineasDelEmail.push({ nombre: nombreDe(p), cantidad, precioFinal });
+    paraElCreador.push({
+      precioBase: Number(p.precio_final_ars),
+      precioDeLista: p.precio_lista_ars === null || p.precio_lista_ars === undefined ? null : Number(p.precio_lista_ars),
+      cantidad,
+      cobrado: precioFinal,
+      costoConIva: costoPesos > 0 ? aDosDecimales(costoPesos * (1 + iva / 100)) : null,
+    });
   }
 
   // En la tienda, una preventa se confirma solo con la fecha de despacho a la vista: se mira acá, antes de cotizar
@@ -429,6 +617,11 @@ async function calcularPedido(
     const vigente = c && c.is_active !== false && (!c.expires_at || new Date(c.expires_at) > new Date());
     const conUsos = c && (!c.max_uses || (c.used_count ?? 0) < c.max_uses);
     const alcanza = c && subtotal >= (c.min_purchase ?? 0);
+    if (!c) {
+      // Un código de creador cargado como cupón: que lo pase al campo que corresponde.
+      const { data: deCreador } = await supabase.from("creadores").select("id").eq("codigo", pedido.cupon.trim().toUpperCase()).eq("activo", true).maybeSingle();
+      if (deCreador) throw new Error("Ese es un código de creador, no un cupón: cargalo en Código de creador.");
+    }
     if (!c || !vigente || !conUsos) throw new Error("El cupón no es válido o ya venció.");
     if (c.email_destino) {
       // Cupón personal: lo usa solo la cuenta que lo activó, con la sesión abierta.
@@ -456,7 +649,7 @@ async function calcularPedido(
   if (panel && panel.descuento > 0) descuento = aDosDecimales(Math.min(descuento + panel.descuento, subtotal));
 
   const total = aDosDecimales(subtotal + costoEnvio - descuento);
-  return { items, lineasDelEmail, subtotal, envio, forma, sucursal, costoEnvio, descuento, cuponId, total, faltantes, preventaFecha };
+  return { items, lineasDelEmail, subtotal, envio, forma, sucursal, costoEnvio, descuento, cuponId, total, faltantes, preventaFecha, paraElCreador, redondeo };
 }
 
 /** Lo que se eligió y lo que hace falta para crear el envío en Zipnova desde el panel. */
@@ -487,6 +680,11 @@ export async function crearPedido(
   const supabase = getSupabaseAdmin();
   const calculado = await calcularPedido(supabase, pedido, usuario, panel);
   const { items, lineasDelEmail, subtotal, envio, forma, costoEnvio, descuento, cuponId, total } = calculado;
+  // El código de creador se mira antes de crear nada. Uno que no existe o ya no está activo no frena la compra (queda
+  // sin creador); el propio sí, con un aviso.
+  const delCreador = await resolverCreador(supabase, pedido.codigo_creador, [pedido.comprador.email, usuario?.email]);
+  // Sobre cuánto suma también se calcula antes: con el pedido ya creado solo queda guardarlo.
+  const montoDelCreador = delCreador ? await montoParaElCreador(supabase, calculado, delCreador.creador.creador_porcentaje, delCreador.reglas) : null;
 
   // El panel usa su propia función: la misma, sin el freno de stock (migración 166). La tienda entra por la que
   // vuelve a mirar la fecha aceptada con la reserva ya hecha: si otro compró la última unidad en el medio y este
@@ -524,6 +722,20 @@ export async function crearPedido(
 
   const { error: errorDetalle } = await supabase.from("orders").update(detalleDelEnvio(calculado)).eq("id", resultado.id);
   if (errorDetalle) console.error("[checkout] No se pudo guardar el detalle del envío:", errorDetalle.message);
+  if (delCreador) {
+    // El pedido ya está creado: pase lo que pase acá, la compra sigue. Si no se puede guardar con el monto, se guarda
+    // al menos de quién es la venta: la cuenta del creador usa entonces lo pagado en productos.
+    try {
+      const { error: errorCreador } = await supabase.from("orders").update({ ...delCreador.creador, ...montoDelCreador }).eq("id", resultado.id);
+      if (errorCreador) {
+        console.error(`[checkout] No se pudo guardar el monto del creador del pedido ${resultado.numero}:`, errorCreador.message);
+        const { error: errorSinMonto } = await supabase.from("orders").update(delCreador.creador).eq("id", resultado.id);
+        if (errorSinMonto) throw new Error(errorSinMonto.message);
+      }
+    } catch (e: unknown) {
+      console.error(`[checkout] No se pudo guardar el creador del pedido ${resultado.numero}:`, e instanceof Error ? e.message : e);
+    }
+  }
 
   // El mail no se espera acá: quien llama lo deja corriendo después de responder. avisarAlComprador nunca tira.
   const aviso = Promise.all([
@@ -631,6 +843,7 @@ export async function editarPedido(
     const { error: errorDetalle } = await supabase.from("orders").update(detalleDelEnvio(calculado)).eq("id", orderId);
     if (errorDetalle) console.error("[checkout] No se pudo guardar el detalle del envío del pedido editado:", errorDetalle.message);
   }
+  await recalcularElMontoDelCreador(supabase, orderId, calculado);
   return { ...resultado, total: calculado.total, faltantes: calculado.faltantes, preventa_fecha: preventaFecha };
 }
 

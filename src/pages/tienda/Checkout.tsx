@@ -25,6 +25,7 @@ import { PROVINCIAS, cotizarEnvioADestino, formaDe, textoDeDemora, type OpcionDe
 import { MEDIOS_DE_PAGO, PreventaSinAceptar, crearPedido, type MedioDePago, type MedioDisponible } from "@/lib/tienda/pedidos";
 import { fechaDelPedido, fechaLarga } from "@/lib/tienda/preventa";
 import { crearPreferencia, listarMedios } from "@/lib/tienda/pagos";
+import { codigoDeCreadorRecordado, creadorPorCodigo, limpiarCodigo } from "@/lib/tienda/creadores";
 import { CUOTAS_SIN_INTERES, MEDIO_CON_CUOTAS, esCobroEnLinea, precioConMedio, proveedorEnLinea, valorDeLaCuota } from "@/lib/tienda/precios";
 import { guardarRecordatorio, olvidarRecordatorio, recordatorioDisponible } from "@/lib/tienda/recordatorio";
 import { usarSeo } from "@/lib/tienda/seo";
@@ -50,6 +51,7 @@ interface Formulario {
   sucursal_id: string;
   medio_pago: MedioDePago;
   cupon: string;
+  codigo_creador: string;
   notas: string;
 }
 
@@ -68,6 +70,7 @@ const VACIO: Formulario = {
   sucursal_id: "",
   medio_pago: "mercadopago",
   cupon: "",
+  codigo_creador: "",
   notas: "",
 };
 
@@ -108,6 +111,36 @@ function Campo({ etiqueta, error, children }: { etiqueta: string; error?: string
   );
 }
 
+type CreadorDelCodigo = { estado: "vacio" | "revisando" | "invalido" } | { estado: "valido"; nombre: string };
+
+/** Revisa el código de creador mientras se escribe, para mostrar de quién es. El servidor lo vuelve a mirar al confirmar. */
+function useCreadorDelCodigo(codigo: string): CreadorDelCodigo {
+  const [resultado, setResultado] = useState<CreadorDelCodigo>({ estado: "vacio" });
+  useEffect(() => {
+    const limpio = limpiarCodigo(codigo);
+    if (limpio.length < 3) {
+      setResultado({ estado: limpio ? "invalido" : "vacio" });
+      return;
+    }
+    let cancelado = false;
+    setResultado({ estado: "revisando" });
+    const espera = window.setTimeout(() => {
+      creadorPorCodigo(limpio)
+        .then((creador) => {
+          if (!cancelado) setResultado(creador ? { estado: "valido", nombre: creador.nombre } : { estado: "invalido" });
+        })
+        .catch(() => {
+          if (!cancelado) setResultado({ estado: "vacio" });
+        });
+    }, 400);
+    return () => {
+      cancelado = true;
+      window.clearTimeout(espera);
+    };
+  }, [codigo]);
+  return resultado;
+}
+
 export default function Checkout() {
   usarSeo("Finalizar la compra");
   const { pathname, search } = useLocation();
@@ -127,9 +160,12 @@ export default function Checkout() {
   }, []);
   // El carrito deja elegir el medio antes de llegar acá; si viene en la URL, arranca elegido.
   const medioDelCarrito = parametros.get("medio");
-  const [f, setF] = useState<Formulario>(() =>
-    MEDIOS_DE_PAGO.some((m) => m.id === medioDelCarrito) ? { ...VACIO, medio_pago: medioDelCarrito as MedioDePago } : VACIO,
-  );
+  const [f, setF] = useState<Formulario>(() => {
+    // El código del creador que llegó en su enlace queda cargado; se puede borrar.
+    const inicial = { ...VACIO, codigo_creador: codigoDeCreadorRecordado() };
+    return MEDIOS_DE_PAGO.some((m) => m.id === medioDelCarrito) ? { ...inicial, medio_pago: medioDelCarrito as MedioDePago } : inicial;
+  });
+  const creadorDelCodigo = useCreadorDelCodigo(f.codigo_creador);
   const [errores, setErrores] = useState<Partial<Record<keyof Formulario, string>>>({});
   const [opciones, setOpciones] = useState<OpcionDeEnvio[] | null>(null);
   const [cotizando, setCotizando] = useState(false);
@@ -336,6 +372,7 @@ export default function Checkout() {
         },
         medio_pago: f.medio_pago,
         cupon: f.cupon.trim() || undefined,
+        codigo_creador: f.codigo_creador.trim() || undefined,
         notas: f.notas.trim() || undefined,
         preventa_aceptada: preventaFecha ?? undefined,
       });
@@ -594,6 +631,16 @@ export default function Checkout() {
                     ))}
                   </span>
                 )}
+              </Campo>
+              <Campo etiqueta="Código de creador (opcional)">
+                <Input
+                  value={f.codigo_creador}
+                  onChange={(e) => cambiar("codigo_creador", limpiarCodigo(e.target.value))}
+                  autoComplete="off"
+                  placeholder="Si te lo pasó un creador"
+                />
+                {creadorDelCodigo.estado === "valido" && <span className="block text-xs text-success">Código de {creadorDelCodigo.nombre}. No cambia tu precio.</span>}
+                {creadorDelCodigo.estado === "invalido" && <span className="block text-xs text-danger">Ese código no existe o ya no está activo. Podés seguir igual: tu precio no cambia.</span>}
               </Campo>
               <Campo etiqueta="Nota para el envío (opcional)">
                 <Input value={f.notas} onChange={(e) => cambiar("notas", e.target.value)} maxLength={300} placeholder="Horarios, referencias, portero" />

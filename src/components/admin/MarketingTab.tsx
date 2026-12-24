@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo } from "react";
 import { CuponDeCompra } from "./CuponDeCompra";
 import { ProgramaDePuntos } from "./ProgramaDePuntos";
+import { ProgramaDeCreadores } from "./ProgramaDeCreadores";
 import {
   Ticket, Plus, Trash2, Calendar, Percent, DollarSign,
   CheckCircle2, XCircle, TrendingUp, Users, MousePointerClick,
@@ -42,7 +43,7 @@ interface CampaignStat {
   orders: number;
 }
 
-type SubTab = "funnel" | "campaigns" | "copies" | "insights" | "coupons" | "puntos";
+type SubTab = "funnel" | "campaigns" | "copies" | "insights" | "coupons" | "puntos" | "creadores";
 
 // ── Helpers ───────────────────────────────────────────────────
 
@@ -152,6 +153,7 @@ export function MarketingTab({ isDark = true }: MarketingTabProps) {
           { id: "insights",  label: "Insights",   icon: Lightbulb  },
           { id: "coupons",   label: "Cupones",    icon: Ticket     },
           { id: "puntos",    label: "Puntos",     icon: Gift       },
+          { id: "creadores", label: "Creadores",  icon: Users      },
         ] as { id: SubTab; label: string; icon: React.ElementType }[]).map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -173,6 +175,7 @@ export function MarketingTab({ isDark = true }: MarketingTabProps) {
       {subTab === "insights"  && <InsightsSection  isDark={isDark} />}
       {subTab === "coupons"   && <CouponsSection   isDark={isDark} />}
       {subTab === "puntos"    && <ProgramaDePuntos />}
+      {subTab === "creadores" && <ProgramaDeCreadores />}
     </div>
   );
 }
