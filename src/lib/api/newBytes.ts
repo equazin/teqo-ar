@@ -5,8 +5,8 @@ import { supabase } from "@/lib/supabase";
 /**
  * New Bytes desde el panel: el catálogo por el proxy (/api/proveedores?proveedor=newbytes, con la sesión
  * del panel) y la importación de los productos elegidos, que entran sin publicar como los de ELIT.
- * New Bytes despacha directo al cliente con Entregar: el envío de sus productos es la tarifa plana de
- * Configuración › Envíos (tienda_cotizar_envio_carrito).
+ * New Bytes despacha directo al cliente: el envío de sus productos se cotiza con New Bytes para cada destino
+ * (api/_tienda/envios.ts). La tarifa plana de Configuración › Envíos queda de respaldo, por si New Bytes no responde.
  */
 
 export const NOMBRE_DE_NEW_BYTES = "New Bytes";

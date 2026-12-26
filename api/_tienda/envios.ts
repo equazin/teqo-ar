@@ -3,6 +3,8 @@ import { waitUntil } from "@vercel/functions";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 import { fail, methodNotAllowed, ok } from "../_shared/http.js";
+import { cotizarDropshipping, envioParaCobrar } from "../_shared/newBytesCompras.js";
+import { NB_API_PRODUCCION } from "../_shared/newBytesServidor.js";
 import { getRoleFromRequest } from "../_shared/roles.js";
 import { getSupabaseAdmin, getSupabaseClient } from "../_shared/supabaseServer.js";
 import {
@@ -28,9 +30,12 @@ import { cambiarEstadoDeLaTienda, type PedidoActual } from "./orders.js";
  * - configuracion, cuentas, avisos, pendientes, crear, etiqueta (panel, solo administradores).
  * - aviso (Zipnova): cambio de estado de un envío; se confirma consultando el envío antes de tocar el pedido.
  *
- * Lo que despacha Teqo se cotiza con Zipnova (más el margen del panel). Lo que despacha un mayorista directo
- * paga su tarifa plana; si el carrito mezcla, se cobra el envío más alto y solo se ofrece la entrega a domicilio,
- * porque el mayorista entrega en el domicilio. Sin Zipnova activo, se usa la tabla de tarifas por peso.
+ * Lo que despacha Teqo se cotiza con Zipnova (más el margen del panel). Lo que despacha New Bytes se cotiza con
+ * New Bytes para ese código postal y esos productos: es lo que New Bytes le cobra a Teqo al pedirle la compra, y
+ * cambia mucho con el destino y el tamaño del bulto. Su tarifa plana queda de respaldo, por si New Bytes no
+ * responde. Lo de otro mayorista directo paga su tarifa plana. Si el carrito mezcla, se cobra el envío más alto y
+ * solo se ofrece la entrega a domicilio, porque el mayorista entrega en el domicilio. Sin Zipnova activo, lo de Teqo
+ * usa la tabla de tarifas por peso.
  *
  * El envío sale gratis por dos caminos: el subtotal llega a `envio_gratis_desde` (configuración), o todos los
  * productos del carrito llevan la etiqueta `envio-gratis`. En los dos casos se cotiza igual, para guardar lo que
@@ -114,6 +119,16 @@ export interface DatosParaZipnova {
 
 export type FormaDeEntrega = "domicilio" | "sucursal";
 
+/** Lo que New Bytes cotizó para lo suyo al armar una opción: con qué transporte y a cuánto. Uso interno. */
+export interface EnvioDeNewBytes {
+  transporte_id: number;
+  transporte: string;
+  /** Lo que cotizó New Bytes, sin redondear. */
+  costo: number;
+  /** New Bytes avisa que la cotización es estimada: el precio final lo fija al procesar la compra. */
+  estimada: boolean;
+}
+
 export interface OpcionDeEnvio {
   /**
    * Único dentro de una cotización y estable entre cotizaciones: "domicilio" para la única opción sin Zipnova, y
@@ -132,6 +147,8 @@ export interface OpcionDeEnvio {
   zipnova: DatosParaZipnova | null;
   /** Lo que le cuesta el envío a Teqo (con IVA), aunque al cliente le salga gratis; nulo si no se sabe. Uso interno. */
   costo: number | null;
+  /** Si parte del carrito la despacha New Bytes y se pudo cotizar: lo que cotizó para ese destino. Uso interno. */
+  new_bytes?: EnvioDeNewBytes;
 }
 
 interface ConfiguracionDeZipnova {
@@ -164,8 +181,23 @@ const numero = (v: unknown, defecto = 0): number => {
 
 const mensaje = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-async function leerConfiguracion(supabase: Supabase): Promise<{ zipnova: ConfiguracionDeZipnova; gratisDesde: number | null; redondeo: number }> {
-  const { data } = await supabase.from("tienda_configuracion").select("clave, valor").in("clave", ["zipnova", "envio_gratis_desde", "redondeo_pesos"]);
+/** Lo que se configura del envío de lo que despacha New Bytes (clave envio_new_bytes de la configuración). */
+export interface ConfiguracionDeNewBytes {
+  /** Lo que se le suma a lo que cotiza New Bytes antes de cobrárselo al comprador, en %. Sin cargar, cero. */
+  recargo_porcentaje: number;
+}
+
+const CLAVE_DE_NEW_BYTES = "envio_new_bytes";
+
+const recargoValido = (v: unknown): number => Math.min(Math.max(numero(v), 0), 300);
+
+async function leerConfiguracion(
+  supabase: Supabase,
+): Promise<{ zipnova: ConfiguracionDeZipnova; gratisDesde: number | null; redondeo: number; newBytes: ConfiguracionDeNewBytes }> {
+  const { data } = await supabase
+    .from("tienda_configuracion")
+    .select("clave, valor")
+    .in("clave", ["zipnova", "envio_gratis_desde", "redondeo_pesos", CLAVE_DE_NEW_BYTES]);
   const filas = new Map(((data ?? []) as Array<{ clave: string; valor: unknown }>).map((f) => [f.clave, f.valor]));
   const z = (filas.get("zipnova") ?? {}) as Partial<ConfiguracionDeZipnova>;
   const gratis = filas.get("envio_gratis_desde");
@@ -180,6 +212,7 @@ async function leerConfiguracion(supabase: Supabase): Promise<{ zipnova: Configu
     },
     gratisDesde: gratis === null || gratis === undefined ? null : numero(gratis, 0) || null,
     redondeo: Math.max(numero(filas.get("redondeo_pesos"), 10) || 10, 1),
+    newBytes: { recargo_porcentaje: recargoValido((filas.get(CLAVE_DE_NEW_BYTES) as Partial<ConfiguracionDeNewBytes> | null | undefined)?.recargo_porcentaje) },
   };
 }
 
@@ -241,52 +274,263 @@ function diasDe(r: ResultadoDeCotizacion): { min: number | null; max: number | n
 
 const mayor = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.max(a, b));
 
+// ── Lo que despachan los mayoristas directos ────────────────────────────────
+
+/** Cuánto se espera cada respuesta de New Bytes al cotizar para una compra, y cuánto la consulta entera. */
+const ESPERA_DE_NEW_BYTES_MS = 10_000;
+const TOPE_DE_NEW_BYTES_MS = 14_000;
+
+/** Por qué un carrito no tiene envío a un destino, cuando la causa es lo que despacha un mayorista. */
+export type MotivoSinEnvio = "sin-envio" | "sin-cotizar";
+
+const MENSAJE_SIN_ENVIO: Record<MotivoSinEnvio, string> = {
+  "sin-envio": "Por ahora no tenemos envío a ese código postal para los productos de tu carrito. Escribinos y lo vemos.",
+  "sin-cotizar": "No pudimos cotizar el envío en este momento. Probá de nuevo en unos minutos.",
+};
+
+/** La promesa, o un error si tarda más que el tope: la compra no se queda esperando a un servicio que no responde. */
+function conTope<T>(promesa: Promise<T>, ms: number, aviso: string): Promise<T> {
+  let reloj: ReturnType<typeof setTimeout> | undefined;
+  const tope = new Promise<never>((_, rechazar) => {
+    reloj = setTimeout(() => rechazar(new Error(aviso)), ms);
+  });
+  return Promise.race([promesa, tope]).finally(() => clearTimeout(reloj));
+}
+
+const esNewBytes = (nombre: string | null | undefined): boolean => (nombre ?? "").toLowerCase().replace(/\s+/g, "") === "newbytes";
+
+export interface FilaDeMayorista {
+  id: string;
+  product_id: number;
+  supplier_id: string;
+  external_id: string | null;
+  active: boolean | null;
+  stock_available: number | null;
+  stock_reserved: number | null;
+  cost_price: number | null;
+}
+
+/**
+ * Quién despacha un producto, con la misma regla que tienda_proveedor_de (migración 133): la fila activa con stock
+ * más barata; si ninguna tiene stock, la activa más barata. Si cambia una, cambia la otra.
+ */
+export function filaQueDespacha(filas: FilaDeMayorista[]): FilaDeMayorista | null {
+  const inactiva = (f: FilaDeMayorista) => (f.active === true ? 0 : f.active === false ? 1 : 2);
+  const sinStock = (f: FilaDeMayorista) => (numero(f.stock_available) - numero(f.stock_reserved) <= 0 ? 1 : 0);
+  const costo = (f: FilaDeMayorista) => (f.cost_price === null || f.cost_price === undefined ? Number.POSITIVE_INFINITY : numero(f.cost_price, Number.POSITIVE_INFINITY));
+  const porId = (a: FilaDeMayorista, b: FilaDeMayorista) => (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
+  const ordenadas = [...filas].sort((a, b) => inactiva(a) - inactiva(b) || sinStock(a) - sinStock(b) || costo(a) - costo(b) || porId(a, b));
+  return ordenadas[0] ?? null;
+}
+
+/**
+ * De los productos que despacha un mayorista directo (lo decide la base, en tienda_envio_partes), cuáles despacha New
+ * Bytes, con su código en New Bytes (nulo si falta o no es un número: ese producto no se puede cotizar). Si New Bytes
+ * es el único mayorista directo, todos son suyos; si hay más de uno, decide la misma regla que usa la base.
+ */
+async function codigosDeNewBytes(supabase: Supabase, directos: ParteDelEnvio[]): Promise<Map<number, number | null>> {
+  const codigos = new Map<number, number | null>();
+  const { data: proveedores, error } = await supabase.from("suppliers").select("id, name, despacho_directo");
+  if (error) throw new Error(`No se pudo cotizar el envío: ${error.message}`);
+  const mayoristasDirectos = ((proveedores ?? []) as Array<{ id: string; name: string | null; despacho_directo: boolean | null }>).filter((p) => p.despacho_directo === true);
+  const newBytes = mayoristasDirectos.find((p) => esNewBytes(p.name));
+  if (!newBytes) return codigos;
+  const unicoDirecto = mayoristasDirectos.length === 1;
+  const ids = [...new Set(directos.map((p) => p.product_id))];
+  const { data: filas, error: errorDeFilas } = await supabase
+    .from("product_suppliers")
+    .select("id, product_id, supplier_id, external_id, active, stock_available, stock_reserved, cost_price")
+    .in("product_id", ids);
+  if (errorDeFilas) throw new Error(`No se pudo cotizar el envío: ${errorDeFilas.message}`);
+  const porProducto = new Map<number, FilaDeMayorista[]>();
+  for (const fila of (filas ?? []) as FilaDeMayorista[]) {
+    const id = Number(fila.product_id);
+    porProducto.set(id, [...(porProducto.get(id) ?? []), fila]);
+  }
+  for (const productoId of ids) {
+    const lista = porProducto.get(productoId) ?? [];
+    const despacha = filaQueDespacha(unicoDirecto ? lista.filter((f) => f.supplier_id === newBytes.id) : lista);
+    if (!unicoDirecto && despacha?.supplier_id !== newBytes.id) continue;
+    const codigo = Number(String(despacha?.external_id ?? "").trim() || Number.NaN);
+    codigos.set(productoId, Number.isInteger(codigo) && codigo > 0 ? codigo : null);
+  }
+  return codigos;
+}
+
+/**
+ * Lo que cotiza New Bytes por mandar sus productos a ese código postal. "sin-envio": New Bytes respondió y no ofrece
+ * Entregar ni Andreani con dropshipping a ese destino. Nulo: no se pudo consultar (no responde, o falta el código de
+ * un producto).
+ */
+async function cotizarLoDeNewBytes(
+  partes: ParteDelEnvio[],
+  codigos: Map<number, number | null>,
+  codigoPostal: string,
+): Promise<(EnvioDeNewBytes & { dias: number | null }) | "sin-envio" | null> {
+  const cantidades = new Map<number, number>();
+  for (const p of partes) {
+    const codigo = codigos.get(p.product_id);
+    if (!codigo) {
+      console.error(`[envios] El producto ${p.product_id} no tiene su código de New Bytes: no se puede cotizar el envío con New Bytes.`);
+      return null;
+    }
+    cantidades.set(codigo, (cantidades.get(codigo) ?? 0) + p.cantidad);
+  }
+  try {
+    const cotizacion = await conTope(
+      cotizarDropshipping(
+        NB_API_PRODUCCION,
+        [...cantidades].map(([productId, cantidad]) => ({ productId, cantidad })),
+        codigoPostal,
+        ESPERA_DE_NEW_BYTES_MS,
+      ),
+      TOPE_DE_NEW_BYTES_MS,
+      "New Bytes no respondió a tiempo la cotización del envío.",
+    );
+    const elegido = envioParaCobrar(cotizacion.opciones);
+    if (!elegido) {
+      const cotizados = cotizacion.opciones.map((o) => `${o.nombre}${o.dropshipping === false ? " (sin dropshipping)" : ""}`).join(", ") || "ninguno";
+      console.warn(`[envios] New Bytes no ofrece Entregar ni Andreani con dropshipping al código postal ${codigoPostal}. Cotizó: ${cotizados}.`);
+      return "sin-envio";
+    }
+    return { transporte_id: elegido.id, transporte: elegido.nombre, costo: elegido.costo, estimada: cotizacion.estimada, dias: elegido.dias };
+  } catch (e: unknown) {
+    console.error("[envios] New Bytes no cotizó el envío:", mensaje(e));
+    return null;
+  }
+}
+
+interface EnvioDeLosDirectos {
+  /** Lo que paga el comprador por lo que despachan los mayoristas (antes de mirar el envío sin cargo). */
+  precio: number;
+  /** Lo que le cuesta a Teqo. */
+  costo: number;
+  min: number | null;
+  max: number | null;
+  /** Lo que cotizó New Bytes, si parte es suya y respondió. */
+  newBytes: EnvioDeNewBytes | null;
+}
+
+/**
+ * El envío de lo que despachan los mayoristas directos a ese destino. Lo de New Bytes se cotiza con New Bytes (más el
+ * recargo del panel, si hay); si New Bytes no responde, paga su tarifa plana de respaldo. Lo de otro mayorista paga su
+ * tarifa plana. Si esa parte del carrito no se puede enviar o cotizar, devuelve el motivo (o nulo si falta la tarifa
+ * de otro mayorista).
+ */
+async function envioDeLosDirectos(
+  supabase: Supabase,
+  directos: ParteDelEnvio[],
+  destino: DestinoDelEnvio,
+  redondear: (n: number) => number,
+  recargoDeNewBytes: number,
+): Promise<EnvioDeLosDirectos | MotivoSinEnvio | null> {
+  const codigos = await codigosDeNewBytes(supabase, directos);
+  const deNewBytes = directos.filter((p) => codigos.has(p.product_id));
+  const conTarifa = directos.filter((p) => !codigos.has(p.product_id));
+  if (conTarifa.some((p) => p.tarifa === null)) return null;
+  const tarifaDeOtros = conTarifa.length > 0 ? Math.max(...conTarifa.map((p) => p.tarifa ?? 0)) : 0;
+  let precio = tarifaDeOtros;
+  let costo = tarifaDeOtros;
+  let dias: number | null = null;
+  let newBytes: EnvioDeNewBytes | null = null;
+  if (deNewBytes.length > 0) {
+    const cotizado = await cotizarLoDeNewBytes(deNewBytes, codigos, destino.codigo_postal);
+    if (cotizado === "sin-envio") return "sin-envio";
+    if (cotizado) {
+      const { dias: diasDeNewBytes, ...loCotizado } = cotizado;
+      newBytes = loCotizado;
+      dias = diasDeNewBytes;
+      precio = Math.max(precio, redondear(cotizado.costo * (1 + recargoDeNewBytes / 100)));
+      costo += cotizado.costo;
+    } else {
+      // New Bytes no respondió: la tarifa plana de respaldo. Sin tarifa cargada, no se vende a ciegas.
+      if (deNewBytes.some((p) => p.tarifa === null)) return "sin-cotizar";
+      const respaldo = Math.max(...deNewBytes.map((p) => p.tarifa ?? 0));
+      console.warn(`[envios] Se cobra la tarifa de respaldo de New Bytes (${respaldo}) al código postal ${destino.codigo_postal}.`);
+      precio = Math.max(precio, respaldo);
+      costo += respaldo;
+    }
+  }
+  const minCargado = directos.reduce<number | null>((m, p) => mayor(m, p.demora_dias_min), null);
+  const maxCargado = directos.reduce<number | null>((m, p) => mayor(m, p.demora_dias_max ?? p.demora_dias_min), null);
+  // El plazo cargado en el panel no promete menos de lo que estima New Bytes; sin plazo cargado, no se promete ninguno.
+  const min = minCargado === null ? null : mayor(minCargado, dias);
+  const max = maxCargado === null ? null : mayor(maxCargado, mayor(min, dias));
+  return { precio, costo, min, max, newBytes };
+}
+
 /** Las opciones de envío de un carrito a un destino. La usan la cotización pública y el checkout. */
 export async function opcionesDeEnvio(supabase: Supabase, items: ItemDelEnvio[], subtotal: number, destino: DestinoDelEnvio): Promise<OpcionDeEnvio[]> {
+  return (await opcionesConMotivo(supabase, items, subtotal, destino)).opciones;
+}
+
+/** Las opciones de envío y, si no hay ninguna por lo que despacha un mayorista, el motivo (para decírselo al comprador). */
+async function opcionesConMotivo(
+  supabase: Supabase,
+  items: ItemDelEnvio[],
+  subtotal: number,
+  destino: DestinoDelEnvio,
+): Promise<{ opciones: OpcionDeEnvio[]; motivo: MotivoSinEnvio | null }> {
+  const sinOpciones = (motivo: MotivoSinEnvio | null = null) => ({ opciones: [] as OpcionDeEnvio[], motivo });
+  const con = (opciones: OpcionDeEnvio[]) => ({ opciones, motivo: null });
   const partes = await partesDelEnvio(supabase, items);
-  if (partes.length === 0) return [];
-  const { zipnova, gratisDesde, redondeo } = await leerConfiguracion(supabase);
+  if (partes.length === 0) return sinOpciones();
+  const { zipnova, gratisDesde, redondeo, newBytes } = await leerConfiguracion(supabase);
   // Gratis por el monto de la compra o porque todo el carrito lleva la etiqueta de envío gratis.
   const gratis = (gratisDesde !== null && subtotal >= gratisDesde) || (await todosConEnvioGratis(supabase, items));
   const redondear = (n: number) => Math.ceil(n / redondeo) * redondeo;
 
   const directos = partes.filter((p) => p.directo);
   const propios = partes.filter((p) => !p.directo);
-  if (directos.some((p) => p.tarifa === null)) return [];
-  const directo = directos.length
-    ? {
-        precio: Math.max(...directos.map((p) => p.tarifa ?? 0)),
-        min: directos.reduce<number | null>((m, p) => mayor(m, p.demora_dias_min), null),
-        max: directos.reduce<number | null>((m, p) => mayor(m, p.demora_dias_max ?? p.demora_dias_min), null),
-      }
-    : null;
+  const conZipnova = zipnovaListo(zipnova);
+  // Lo de los mayoristas y lo de Teqo se cotizan a la vez: son consultas a servicios distintos.
+  const [deLosDirectos, deZipnova] = await Promise.all([
+    directos.length > 0 ? envioDeLosDirectos(supabase, directos, destino, redondear, newBytes.recargo_porcentaje) : null,
+    propios.length > 0 && conZipnova
+      ? cotizarConZipnova({
+          accountId: zipnova.account_id as number,
+          origenId: zipnova.origen_id as number,
+          destino: { zipcode: destino.codigo_postal, city: destino.localidad, state: destino.provincia },
+          valorDeclarado: subtotal,
+          items: itemsParaZipnova(propios),
+        })
+      : null,
+  ]);
+  // Lo de un mayorista no se puede enviar o cotizar a ese destino: no se vende a medias.
+  if (typeof deLosDirectos === "string") return sinOpciones(deLosDirectos);
+  if (directos.length > 0 && deLosDirectos === null) return sinOpciones();
+  const directo = deLosDirectos;
+  const deNewBytes = directo?.newBytes ? { new_bytes: directo.newBytes } : {};
 
-  // Solo productos de un mayorista directo: su tarifa plana, a domicilio.
+  // Solo productos de mayoristas directos: a domicilio.
   if (propios.length === 0 && directo) {
-    return [{ id: "domicilio", forma: "domicilio", precio: gratis ? 0 : directo.precio, gratis, demora_dias_min: directo.min, demora_dias_max: directo.max, entrega_estimada: null, transporte: null, zipnova: null, costo: directo.precio }];
+    return con([{ id: "domicilio", forma: "domicilio", precio: gratis ? 0 : directo.precio, gratis, demora_dias_min: directo.min, demora_dias_max: directo.max, entrega_estimada: null, transporte: null, zipnova: null, costo: directo.costo, ...deNewBytes }]);
   }
 
-  if (!zipnovaListo(zipnova)) {
-    // Sin Zipnova: la tabla de tarifas por peso de siempre (ya contempla el mayorista directo y el envío gratis).
+  if (!conZipnova) {
+    if (directo?.newBytes) {
+      // Sin Zipnova y con la cotización de New Bytes: lo de Teqo sale de la tabla de tarifas por peso y se cobra el
+      // envío más alto de los dos, como siempre que el carrito mezcla.
+      const peso = propios.reduce((suma, p) => suma + p.peso_kg * p.cantidad, 0);
+      const { data, error } = await supabase.rpc("tienda_cotizar_envio", { p_peso_kg: peso, p_subtotal: 0 });
+      if (error) throw new Error(`No se pudo cotizar el envío: ${error.message}`);
+      const porPeso = (Array.isArray(data) ? data[0] : data) as { precio: number | null; demora_dias_min: number | null; demora_dias_max: number | null; disponible: boolean } | null;
+      if (!porPeso?.disponible || porPeso.precio === null) return sinOpciones();
+      const precioLleno = Math.max(numero(porPeso.precio), directo.precio);
+      return con([{ id: "domicilio", forma: "domicilio", precio: gratis ? 0 : precioLleno, gratis, demora_dias_min: mayor(porPeso.demora_dias_min, directo.min), demora_dias_max: mayor(porPeso.demora_dias_max, directo.max), entrega_estimada: null, transporte: null, zipnova: null, costo: numero(porPeso.precio) + directo.costo, ...deNewBytes }]);
+    }
+    // Sin Zipnova: la tabla de tarifas por peso de siempre (ya contempla la tarifa plana del mayorista directo y el envío gratis).
     const { data, error } = await supabase.rpc("tienda_cotizar_envio_carrito", { p_items: items, p_subtotal: subtotal });
     if (error) throw new Error(`No se pudo cotizar el envío: ${error.message}`);
     const fila = (Array.isArray(data) ? data[0] : data) as { precio: number | null; demora_dias_min: number | null; demora_dias_max: number | null; gratis: boolean; disponible: boolean } | null;
-    if (!fila?.disponible || fila.precio === null) return [];
+    if (!fila?.disponible || fila.precio === null) return sinOpciones();
     // La tarifa por peso es lo que cuesta el envío; con el envío gratis por monto (lo resuelve la base) no queda registrada.
     const costo = fila.gratis ? null : numero(fila.precio);
     const sinCargo = gratis || Boolean(fila.gratis);
-    return [{ id: "domicilio", forma: "domicilio", precio: sinCargo ? 0 : numero(fila.precio), gratis: sinCargo, demora_dias_min: fila.demora_dias_min, demora_dias_max: fila.demora_dias_max, entrega_estimada: null, transporte: null, zipnova: null, costo }];
+    return con([{ id: "domicilio", forma: "domicilio", precio: sinCargo ? 0 : numero(fila.precio), gratis: sinCargo, demora_dias_min: fila.demora_dias_min, demora_dias_max: fila.demora_dias_max, entrega_estimada: null, transporte: null, zipnova: null, costo }]);
   }
 
-  const resultados = (
-    await cotizarConZipnova({
-      accountId: zipnova.account_id as number,
-      origenId: zipnova.origen_id as number,
-      destino: { zipcode: destino.codigo_postal, city: destino.localidad, state: destino.provincia },
-      valorDeclarado: subtotal,
-      items: itemsParaZipnova(propios),
-    })
-  ).filter(esValida);
+  const resultados = (deZipnova ?? []).filter(esValida);
 
   // Cada transporte de Zipnova es una opción (el comprador elige con cuál): a domicilio y, si está habilitado, retiro
   // en sucursal. Lo del mayorista directo se entrega en el domicilio: con un carrito mezclado no se ofrece sucursal.
@@ -322,12 +566,13 @@ export async function opcionesDeEnvio(supabase: Supabase, items: ItemDelEnvio[],
               }))
             : undefined,
         zipnova: { carrier_id: r.carrier.id, transporte: r.carrier.name, service_type: r.service_type.code, logistic_type: r.logistic_type, precio_zipnova: precioDe(r) },
-        // Con un carrito mezclado se pagan los dos envíos: Zipnova y la tarifa plana del mayorista directo.
-        costo: precioDe(r) + (directo?.precio ?? 0),
+        // Con un carrito mezclado se pagan los dos envíos: Zipnova y el del mayorista directo.
+        costo: precioDe(r) + (directo?.costo ?? 0),
+        ...deNewBytes,
       });
     }
   }
-  return opciones;
+  return con(opciones);
 }
 
 /** Hasta cuántos transportes se ofrecen por forma de entrega (los más baratos). */
@@ -370,8 +615,8 @@ export function opcionElegida(opciones: OpcionDeEnvio[], id: string): OpcionDeEn
 }
 
 /** Lo que ve el navegador: sin los datos internos para crear el envío. */
-const paraElPublico = (o: OpcionDeEnvio) => {
-  const { zipnova: _interno, costo: _costo, ...resto } = o;
+export const paraElPublico = (o: OpcionDeEnvio) => {
+  const { zipnova: _interno, costo: _costo, new_bytes: _deNewBytes, ...resto } = o;
   return resto;
 };
 
@@ -527,10 +772,10 @@ async function cotizar(req: VercelRequest, res: VercelResponse) {
       waitUntil(guardarCotizacion(supabase, items, subtotal, destino, guardada));
       return ok(res, { opciones: paraEsteCheckout(guardada) });
     }
-    const opciones = await opcionesDeEnvio(supabase, items, subtotal, destino);
+    const { opciones, motivo } = await opcionesConMotivo(supabase, items, subtotal, destino);
     // Se guarda después de responder: al confirmar la compra el servidor la reutiliza y no consulta otra vez al correo.
     waitUntil(guardarCotizacion(supabase, items, subtotal, destino, opciones));
-    return ok(res, { opciones: paraEsteCheckout(opciones) });
+    return ok(res, { opciones: paraEsteCheckout(opciones), ...(opciones.length === 0 && motivo ? { error: MENSAJE_SIN_ENVIO[motivo] } : {}) });
   } catch (e: unknown) {
     console.error("[envios:cotizar]", mensaje(e));
     return ok(res, { opciones: [], error: "No pudimos cotizar el envío a ese código postal. Revisá los datos o probá en un rato." });
@@ -555,6 +800,11 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
       const { error } = await supabase.from("tienda_configuracion").upsert({ clave: "zipnova", valor });
       if (error) return fail(res, error.message, 500);
     }
+    if (cuerpo.new_bytes && typeof cuerpo.new_bytes === "object") {
+      const valor: ConfiguracionDeNewBytes = { recargo_porcentaje: recargoValido((cuerpo.new_bytes as Record<string, unknown>).recargo_porcentaje) };
+      const { error } = await supabase.from("tienda_configuracion").upsert({ clave: CLAVE_DE_NEW_BYTES, valor });
+      if (error) return fail(res, error.message, 500);
+    }
     if (Array.isArray(cuerpo.medidas)) {
       for (const m of cuerpo.medidas as Array<Record<string, unknown>>) {
         const categoria_id = Math.trunc(numero(m.categoria_id));
@@ -577,13 +827,14 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
   } else if (req.method !== "GET") {
     return methodNotAllowed(res, ["GET", "PUT"]);
   }
-  const [{ zipnova }, medidas, categorias] = await Promise.all([
+  const [{ zipnova, newBytes }, medidas, categorias] = await Promise.all([
     leerConfiguracion(supabase),
     supabase.from("envio_medidas").select("categoria_id, alto_cm, ancho_cm, largo_cm"),
     supabase.from("categories").select("id, name, slug, parent_id").order("name"),
   ]);
   return ok(res, {
     zipnova,
+    new_bytes: newBytes,
     credenciales: hayCredencialesDeZipnova(),
     medidas: medidas.data ?? [],
     categorias: categorias.data ?? [],

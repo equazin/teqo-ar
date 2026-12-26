@@ -132,7 +132,15 @@ export interface CompraNewBytesPreparada {
   motivos: string[];
   avisos: string[];
   hay_que_revisar: boolean;
-  pedido: { id: number; order_number: string; comprador: string | null; direccion: string; envio_cobrado: number | null };
+  pedido: {
+    id: number;
+    order_number: string;
+    comprador: string | null;
+    direccion: string;
+    envio_cobrado: number | null;
+    /** El envío que New Bytes cotizó al vender, que es el que pagó el comprador. Los pedidos anteriores no lo tienen. */
+    envio_cotizado?: { transporte_id: number; transporte: string; costo: number } | null;
+  };
   lineas: Array<{ nombre: string; sku: string | null; cantidad: number; id_del_mayorista: string | null; cobrado: number | null; costo: number | null }>;
   envios: OpcionDeEnvioNewBytes[];
   /** Los que New Bytes cotizó sin habilitarlos para dropshipping: se muestran, no se pueden elegir. */

@@ -205,6 +205,31 @@ export function enviosParaElegir(opciones: OpcionDeEnvioNb[]): EnviosParaElegir 
   return { elegibles, sinDropshipping, notaDeEntregar };
 }
 
+/**
+ * Los transportes con los que New Bytes le manda a un cliente de Teqo: Entregar y Andreani, a domicilio. New Bytes
+ * cotiza también moto, camioneta, OCA y medios que no son un envío a domicilio (retiro, unido a otro envío): sobre
+ * esos no se cobra nunca. Se reconocen por el nombre o, si la respuesta viene sin nombre, por el número que les da
+ * New Bytes en su documentación (4065 Andreani, 4069 Entregar).
+ */
+const TRANSPORTES_DE_TEQO = /\b(entregar|andreani)\b/i;
+const IDS_DE_LOS_TRANSPORTES_DE_TEQO: ReadonlySet<number> = new Set([4065, 4069]);
+const NO_ES_A_DOMICILIO = /\b(retiro|retira|sucursal|punto)\b/i;
+const esTransporteDeTeqo = (o: OpcionDeEnvioNb): boolean =>
+  (TRANSPORTES_DE_TEQO.test(o.nombre) || IDS_DE_LOS_TRANSPORTES_DE_TEQO.has(o.id)) && !NO_ES_A_DOMICILIO.test(o.nombre);
+
+export type EnvioConPrecio = OpcionDeEnvioNb & { costo: number };
+
+/**
+ * El envío que paga el comprador por lo que despacha New Bytes: el más barato entre Entregar y Andreani a domicilio,
+ * de los que se pueden elegir con dropshipping. Es el mismo que después se elige al pedirle la compra a New Bytes.
+ * Nulo si New Bytes no ofrece ninguno de los dos con precio: a ese destino no hay envío.
+ */
+export function envioParaCobrar(opciones: OpcionDeEnvioNb[]): EnvioConPrecio | null {
+  return enviosParaElegir(opciones)
+    .elegibles.filter((o): o is EnvioConPrecio => o.costo !== null && o.costo > 0 && esTransporteDeTeqo(o))
+    .reduce<EnvioConPrecio | null>((mejor, o) => (mejor === null || o.costo < mejor.costo ? o : mejor), null);
+}
+
 /** GET /carrito/mediosDePago: [{payMethodId, description, interest}]. */
 export function leerMediosDePago(json: unknown): MedioDePagoNb[] {
   return lista(json, ["data", "mediosDePago", "payMethods", "items", "result"]).flatMap((m) => {
@@ -365,15 +390,18 @@ export interface ItemParaNewBytes {
   cantidad: number;
 }
 
-/** Los envíos con dropshipping que ofrece New Bytes para esos productos a ese código postal. No toca la cuenta. */
-export async function cotizarDropshipping(base: string, items: ItemParaNewBytes[], codigoPostal: string) {
+/**
+ * Los envíos con dropshipping que ofrece New Bytes para esos productos a ese código postal. No toca la cuenta.
+ * `espera` es cuánto se aguarda la respuesta: la compra pública espera menos que el panel.
+ */
+export async function cotizarDropshipping(base: string, items: ItemParaNewBytes[], codigoPostal: string, espera: number = ESPERA_MS) {
   const url = `${base}/dropshipping/shippingQuote?postalCode=${encodeURIComponent(codigoPostal)}`;
   const cuerpo = { items: items.map((i) => ({ itemId: i.productId, quantity: i.cantidad })) };
   const intentar = async (metodo: "GET" | "POST") => {
-    let r = await pedirConCuerpo(metodo, url, await tokenDeNewBytes(base), cuerpo, ESPERA_MS);
+    let r = await pedirConCuerpo(metodo, url, await tokenDeNewBytes(base), cuerpo, espera);
     if (r.status === 401) {
       olvidarTokenDeNewBytes();
-      r = await pedirConCuerpo(metodo, url, await tokenDeNewBytes(base), cuerpo, ESPERA_MS);
+      r = await pedirConCuerpo(metodo, url, await tokenDeNewBytes(base), cuerpo, espera);
     }
     return r;
   };

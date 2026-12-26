@@ -1048,6 +1048,16 @@ interface PedidoParaNewBytes {
   comprador_telefono: string | null;
   direccion_envio: DireccionDelPedido | null;
   shipping_cost: number | null;
+  envio_detalle: { new_bytes?: { transporte_id?: unknown; transporte?: unknown; costo?: unknown } | null } | null;
+}
+
+/** El envío que New Bytes cotizó al vender (lo que pagó el comprador), si el pedido lo tiene guardado. */
+function envioCotizadoAlVender(pedido: PedidoParaNewBytes): { transporte_id: number; transporte: string; costo: number } | null {
+  const cotizado = pedido.envio_detalle?.new_bytes;
+  const transporteId = Number(cotizado?.transporte_id);
+  const costo = Number(cotizado?.costo);
+  if (!cotizado || !Number.isInteger(transporteId) || !Number.isFinite(costo)) return null;
+  return { transporte_id: transporteId, transporte: typeof cotizado.transporte === "string" ? cotizado.transporte : `Envío ${transporteId}`, costo };
 }
 
 interface LineaParaNewBytes {
@@ -1063,7 +1073,7 @@ async function datosParaNewBytes(orderId: number): Promise<{ pedido: PedidoParaN
   const supabase = getSupabaseAdmin();
   const { data: pedido, error } = await supabase
     .from("orders")
-    .select("id, order_number, status, comprador_nombre, comprador_email, comprador_telefono, direccion_envio, shipping_cost")
+    .select("id, order_number, status, comprador_nombre, comprador_email, comprador_telefono, direccion_envio, shipping_cost, envio_detalle")
     .eq("id", orderId)
     .eq("origen", "tienda")
     .maybeSingle();
@@ -1191,6 +1201,7 @@ async function prepararCompraNewBytes(req: VercelRequest, res: VercelResponse) {
       comprador: pedido.comprador_nombre,
       direccion: [[d.calle, d.numero, d.piso].filter(Boolean).join(" "), d.localidad, d.provincia, d.codigo_postal ? `CP ${d.codigo_postal}` : null].filter(Boolean).join(", "),
       envio_cobrado: pedido.shipping_cost === null ? null : Number(pedido.shipping_cost),
+      envio_cotizado: envioCotizadoAlVender(pedido),
     },
     lineas,
     envios,

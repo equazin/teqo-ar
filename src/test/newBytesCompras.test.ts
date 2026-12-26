@@ -3,6 +3,7 @@ import {
   baseDeCompras,
   comprarConDropshipping,
   direccionParaNewBytes,
+  envioParaCobrar,
   enviosParaElegir,
   ErrorDeNewBytes,
   estadoPorIntento,
@@ -254,5 +255,47 @@ describe("envíos para elegir en la compra con dropshipping", () => {
   it("no toma por Entregar un nombre que solo se le parece", () => {
     const r = enviosParaElegir([opcion(1, "A entregarse en sucursal", true)]);
     expect(r.notaDeEntregar).toBe("New Bytes no cotizó Entregar para este código postal y estos productos.");
+  });
+});
+
+
+describe("el envío que se le cobra al comprador por lo que despacha New Bytes", () => {
+  const opcion = (id: number, nombre: string, costo: number | null, dropshipping: boolean | null = true) => ({ id, nombre, costo, dias: 3, estimado: null, dropshipping });
+
+  it("el más barato entre Entregar y Andreani, aunque otro transporte salga menos", () => {
+    const elegido = envioParaCobrar([opcion(4041, "A domicilio por OCA", 900), opcion(4065, "A domicilio por Andreani", 3000), opcion(4069, "A domicilio por Entregar", 2500)]);
+    expect(elegido?.id).toBe(4069);
+    expect(envioParaCobrar([opcion(4065, "Andreani", 2000), opcion(4069, "Entregar", 2500)])?.id).toBe(4065);
+  });
+
+  it("no cuenta los que New Bytes no habilita para dropshipping ni los que vienen sin precio", () => {
+    const elegido = envioParaCobrar([opcion(4069, "A domicilio por Entregar", 2500, false), opcion(4065, "A domicilio por Andreani", null), opcion(4070, "Entregar", 4000)]);
+    expect(elegido?.id).toBe(4070);
+  });
+
+  it("nunca cobra sobre moto, camioneta, OCA, un retiro ni un envío unido a otro", () => {
+    const otros = [
+      opcion(3030, "Moto (Capital Federal)", 500),
+      opcion(3031, "Camioneta", 700),
+      opcion(4041, "A domicilio por OCA", 900),
+      opcion(4071, "Unido a otro envio", 100),
+      opcion(4080, "Retiro en sucursal Andreani", 300),
+    ];
+    expect(envioParaCobrar(otros)).toBeNull();
+    expect(envioParaCobrar([...otros, opcion(4065, "A domicilio por Andreani", 3000)])?.id).toBe(4065);
+  });
+
+  it("si la consulta no dice cuáles admiten dropshipping, valen todos", () => {
+    expect(envioParaCobrar([opcion(4065, "Andreani", 3000, null), opcion(4069, "Entregar", 2800, null)])?.id).toBe(4069);
+  });
+
+  it("si la respuesta viene sin el nombre del transporte, los reconoce por su número", () => {
+    expect(envioParaCobrar([opcion(4041, "Envío 4041", 900), opcion(4065, "Envío 4065", 3000), opcion(4069, "Envío 4069", 2500)])?.id).toBe(4069);
+  });
+
+  it("sin Entregar ni Andreani con precio que se puedan elegir, no hay nada para cobrar", () => {
+    expect(envioParaCobrar([])).toBeNull();
+    expect(envioParaCobrar([opcion(4065, "Andreani", 3000, false)])).toBeNull();
+    expect(envioParaCobrar([opcion(4065, "Andreani", 0)])).toBeNull();
   });
 });

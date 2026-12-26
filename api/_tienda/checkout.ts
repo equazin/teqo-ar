@@ -666,6 +666,8 @@ function detalleDelEnvio(calculado: PedidoCalculado): Record<string, unknown> {
       zipnova: envio.zipnova,
       // Lo que le cuesta el envío a Teqo, para la ganancia del pedido en el panel (nunca sale al comprador).
       costo: envio.costo,
+      // Con qué transporte y a cuánto cotizó New Bytes lo suyo: es el que se elige al pedirle la compra.
+      ...(envio.new_bytes ? { new_bytes: envio.new_bytes } : {}),
       cotizado_en: new Date().toISOString(),
     },
     shipping_transport: envio.transporte,
@@ -805,6 +807,7 @@ export async function editarPedido(
       sucursales: sucursalId ? [{ id: sucursalId, nombre: String(detalle.sucursal ?? ""), direccion: "", horario: null }] : undefined,
       zipnova: (detalle.zipnova as OpcionDeEnvio["zipnova"] | undefined) ?? null,
       costo: detalle.costo === null || detalle.costo === undefined ? null : Number(detalle.costo),
+      ...(detalle.new_bytes ? { new_bytes: detalle.new_bytes as OpcionDeEnvio["new_bytes"] } : {}),
     };
     opciones = { ...panel, envioAMano: null, envioPrevio: previo };
     pedidoFinal = { ...pedido, envio: { ...pedido.envio, opcion: forma, sucursal_id: sucursalId } };
@@ -855,11 +858,11 @@ async function envioCotizado(
   subtotal: number,
   destinoDelEnvio: { codigo_postal: string; localidad: string; provincia: string },
 ): Promise<OpcionDeEnvio> {
-  // Lo que despacha Teqo se cotiza con Zipnova (o por peso, si Zipnova no está activo) y lo que despacha un
-  // mayorista directo paga su tarifa plana; si se mezclan, se cobra solo el envío más alto. Se usa la cotización que
-  // el servidor armó un momento antes para este mismo carrito, subtotal y destino (la que vio el comprador) y, si no
-  // hay una reciente, se cotiza acá. Consultar al correo tarda de 3 a 7 segundos, y repetirlo era la mayor parte de
-  // la espera al confirmar.
+  // Lo que despacha Teqo se cotiza con Zipnova (o por peso, si Zipnova no está activo), lo que despacha New Bytes
+  // se cotiza con New Bytes y lo de otro mayorista directo paga su tarifa plana; si se mezclan, se cobra solo el
+  // envío más alto. Se usa la cotización que el servidor armó un momento antes para este mismo carrito, subtotal y
+  // destino (la que vio el comprador) y, si no hay una reciente, se cotiza acá. Consultar al correo tarda de 3 a 7
+  // segundos, y repetirlo era la mayor parte de la espera al confirmar.
   const opciones =
     (await cotizacionReciente(supabase, itemsDeEnvio, subtotal, destinoDelEnvio)) ??
     (await opcionesDeEnvio(supabase, itemsDeEnvio, subtotal, destinoDelEnvio).catch((e: unknown) => {

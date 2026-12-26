@@ -25,8 +25,15 @@ export interface CategoriaDelPanel {
   parent_id: number | null;
 }
 
+/** Lo que se configura del envío de lo que despacha New Bytes. */
+export interface ConfiguracionDeNewBytes {
+  /** Lo que se le suma a lo que cotiza New Bytes antes de cobrárselo al comprador, en %. */
+  recargo_porcentaje: number;
+}
+
 export interface EstadoDeEnvios {
   zipnova: ConfiguracionDeZipnova;
+  new_bytes?: ConfiguracionDeNewBytes;
   credenciales: boolean;
   medidas: MedidaDeCategoria[];
   categorias: CategoriaDelPanel[];
@@ -71,7 +78,11 @@ async function llamar<T>(recurso: string, init: { method?: "GET" | "POST" | "PUT
 }
 
 export const obtenerEnvios = () => llamar<EstadoDeEnvios>("configuracion");
-export const guardarEnvios = (cambios: { zipnova?: ConfiguracionDeZipnova; medidas?: Array<MedidaDeCategoria & { borrar?: boolean }> }) =>
+export const guardarEnvios = (cambios: {
+  zipnova?: ConfiguracionDeZipnova;
+  new_bytes?: ConfiguracionDeNewBytes;
+  medidas?: Array<MedidaDeCategoria & { borrar?: boolean }>;
+}) =>
   llamar<EstadoDeEnvios>("configuracion", { method: "PUT", body: cambios });
 export const traerCuentasDeZipnova = () => llamar<CuentasDeZipnova>("cuentas");
 export const activarAvisosDeZipnova = () => llamar<{ activados: boolean }>("avisos", { method: "POST", body: {} });

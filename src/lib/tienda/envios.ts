@@ -15,10 +15,10 @@ export interface ItemDeEnvio {
 }
 
 /**
- * Lo que se sabe del envío antes de tener el destino (ficha y carrito). Lo que despacha un mayorista directo
- * (New Bytes) paga su tarifa fija, igual en todo el país, una por pedido. Lo que despacha Teqo se cotiza con el
- * transporte según el destino: acá sale sin costo ni plazo ("no disponible"), salvo que el envío sea sin cargo.
- * El servidor vuelve a calcular todo al confirmar la compra.
+ * Lo que se sabe del envío antes de tener el destino (ficha y carrito). Lo que despacha Teqo se cotiza con el
+ * transporte según el destino, y lo que despacha New Bytes, con New Bytes: acá sale sin costo ni plazo ("no
+ * disponible"), salvo que el envío sea sin cargo. Un mayorista directo con tarifa plana cargada informa esa tarifa
+ * (New Bytes también, mientras tenga cargada la de respaldo). El servidor vuelve a calcular todo al confirmar la compra.
  */
 export async function cotizarEnvio(items: ItemDeEnvio[], subtotal: number): Promise<CotizacionDeEnvio> {
   const { data, error } = await supabase.rpc("tienda_cotizar_envio_carrito", { p_items: items, p_subtotal: subtotal });
@@ -60,8 +60,8 @@ export interface DestinoDeEnvio {
 }
 
 /**
- * Cotiza el envío a un destino con el servidor (Zipnova para lo que despacha Teqo, la tarifa plana para lo que
- * despacha un mayorista directo). El servidor vuelve a cotizar al confirmar la compra.
+ * Cotiza el envío a un destino con el servidor (Zipnova para lo que despacha Teqo, New Bytes para lo que despacha
+ * New Bytes y la tarifa plana para otro mayorista directo). El servidor vuelve a cotizar al confirmar la compra.
  */
 export async function cotizarEnvioADestino(
   items: ItemDeEnvio[],

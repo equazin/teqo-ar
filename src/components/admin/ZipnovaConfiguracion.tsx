@@ -89,7 +89,7 @@ export function ZipnovaConfiguracion() {
         <h2 className="text-lg font-bold">Envíos con Zipnova</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Lo que despacha Teqo desde el depósito se cotiza con Zipnova por código postal, peso y medidas, a domicilio o con retiro en sucursal. Lo
-          de New Bytes sigue con su tarifa fija. Con Zipnova apagado se usa la tarifa por peso de arriba.
+          de New Bytes se cotiza con New Bytes. Con Zipnova apagado se usa la tarifa por peso de arriba.
         </p>
         {!estado.credenciales && (
           <p className="mt-2 text-sm text-danger">Faltan ZIPNOVA_API_TOKEN y ZIPNOVA_API_SECRET en Vercel (o falta un Redeploy después de cargarlas).</p>

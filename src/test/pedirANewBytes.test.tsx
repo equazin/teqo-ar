@@ -81,6 +81,31 @@ describe("Pedir a New Bytes: envíos", () => {
     expect((screen.getByRole("button", { name: "Comprar a New Bytes" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("con varios envíos deja elegido el que se cotizó al vender y dice a cuánto", async () => {
+    const datos = preparada({ envios: [envio(4065, "A domicilio por Andreani", 30000, 4), envio(4069, "A domicilio por Entregar", 25000, 5)] });
+    datos.pedido.envio_cotizado = { transporte_id: 4069, transporte: "A domicilio por Entregar", costo: 24500 };
+    await abrir(datos);
+    expect(screen.getByText(/Al vender, New Bytes cotizó A domicilio por Entregar a \$\s?24\.500\./)).toBeTruthy();
+    const elegido = (id: string) => document.getElementById(id)?.getAttribute("aria-checked");
+    expect(elegido("nb-envio-4069")).toBe("true");
+    expect(elegido("nb-envio-4065")).toBe("false");
+  });
+
+  it("si el envío cotizado al vender ya no está entre los que ofrece New Bytes, no elige ninguno", async () => {
+    const datos = preparada({ envios: [envio(4065, "A domicilio por Andreani", 30000, 4), envio(4041, "A domicilio por OCA", 20000, 6)] });
+    datos.pedido.envio_cotizado = { transporte_id: 4069, transporte: "A domicilio por Entregar", costo: 24500 };
+    await abrir(datos);
+    const elegido = (id: string) => document.getElementById(id)?.getAttribute("aria-checked");
+    expect(elegido("nb-envio-4065")).toBe("false");
+    expect(elegido("nb-envio-4041")).toBe("false");
+  });
+
+  it("un pedido sin envío cotizado por New Bytes no dice nada de la cotización", async () => {
+    await abrir(preparada());
+    expect(screen.queryByText(/Al vender, New Bytes cotizó/)).toBeNull();
+    expect(screen.getByText(/Envío cobrado en el pedido: \$\s?10\.000\. El precio final de New Bytes lo fija su sistema/)).toBeTruthy();
+  });
+
   it("con una respuesta sin los datos nuevos se ve como antes", async () => {
     await abrir(preparada());
     expect(screen.getByLabelText(/A domicilio por Andreani/)).toBeTruthy();

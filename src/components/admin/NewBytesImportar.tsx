@@ -119,7 +119,7 @@ export function NewBytesImportar({ userId, alImportar }: { userId?: string; alIm
           <h3 className="text-base font-bold">New Bytes</h3>
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
             Despacha directo al cliente con Entregar. Elegí uno por uno qué productos entran: quedan sin publicar hasta que los publiques
-            desde Productos. El envío de estos productos es la tarifa plana de Configuración › Envíos.
+            desde Productos. El envío de estos productos se cotiza con New Bytes según el destino del comprador (Configuración › Envíos).
           </p>
         </div>
         <Button type="button" variant="outline" disabled={cargando} onClick={traer} className="gap-2">

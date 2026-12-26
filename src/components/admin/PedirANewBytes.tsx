@@ -45,7 +45,10 @@ export function PedirANewBytes({ orderId, abierto, alCerrar, alPedir }: { orderI
       .then((leidos) => {
         if (!vigente) return;
         setDatos(leidos);
+        // Queda elegido el único envío posible o, si hay varios, el que se cotizó al vender (el que pagó el comprador).
+        const cotizado = leidos.pedido.envio_cotizado?.transporte_id;
         if (leidos.envios.length === 1) setEnvioId(String(leidos.envios[0].id));
+        else if (cotizado !== undefined && leidos.envios.some((o) => o.id === cotizado)) setEnvioId(String(cotizado));
         if (leidos.medios.length === 1) setMedioId(String(leidos.medios[0].id));
       })
       .catch((e: unknown) => vigente && setError(e instanceof Error ? e.message : "No se pudo preparar la compra."));
@@ -109,8 +112,11 @@ export function PedirANewBytes({ orderId, abierto, alCerrar, alPedir }: { orderI
                 ))}
               </ul>
               <p className="text-xs text-muted-foreground">
-                Cobrado por estos productos: {pesos(cobrado)}. Envío cobrado en el pedido: {pesos(datos.pedido.envio_cobrado)}. El precio final de New Bytes
-                lo fija su sistema al procesar la compra.
+                Cobrado por estos productos: {pesos(cobrado)}. Envío cobrado en el pedido: {pesos(datos.pedido.envio_cobrado)}.{" "}
+                {datos.pedido.envio_cotizado
+                  ? `Al vender, New Bytes cotizó ${datos.pedido.envio_cotizado.transporte} a ${pesos(datos.pedido.envio_cotizado.costo)}. `
+                  : ""}
+                El precio final de New Bytes lo fija su sistema al procesar la compra.
               </p>
             </section>
 

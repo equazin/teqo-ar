@@ -28,6 +28,8 @@ export interface DetalleDelEnvio {
   transporte?: string | null;
   costo?: number | null;
   zipnova?: { precio_zipnova?: number } | null;
+  /** Lo que cotizó New Bytes al vender, si parte del pedido la despacha New Bytes. */
+  new_bytes?: { transporte?: string; costo?: number } | null;
 }
 
 export interface PedidoParaCuentas {
@@ -100,7 +102,17 @@ export function costoDeLaLinea(l: LineaDeLaTienda, reales?: CostosReales | null)
 /** El costo del envío que se guardó al vender, sin lo cargado a mano. */
 export function costoDelEnvio(p: Pick<PedidoParaCuentas, "envio_detalle" | "shipping_cost">): { monto: number | null; origen: string } {
   const detalle = p.envio_detalle ?? null;
-  if (typeof detalle?.costo === "number") return { monto: detalle.costo, origen: detalle.zipnova ? "cotización de Zipnova" : "tarifa del envío" };
+  if (typeof detalle?.costo === "number") {
+    const origen =
+      detalle.zipnova && detalle.new_bytes
+        ? "cotización de Zipnova y de New Bytes"
+        : detalle.zipnova
+          ? "cotización de Zipnova"
+          : detalle.new_bytes
+            ? "cotización de New Bytes"
+            : "tarifa del envío";
+    return { monto: detalle.costo, origen };
+  }
   if (typeof detalle?.zipnova?.precio_zipnova === "number") return { monto: detalle.zipnova.precio_zipnova, origen: "cotización de Zipnova" };
   const cobrado = Number(p.shipping_cost ?? 0);
   // Pedidos anteriores sin el costo guardado: la tarifa cobrada es el costo, salvo con envío gratis (no se sabe).

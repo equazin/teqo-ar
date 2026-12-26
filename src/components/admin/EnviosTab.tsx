@@ -28,8 +28,8 @@ async function listarTarifas(): Promise<Tarifa[]> {
 }
 
 /**
- * Configuración › Envíos: una tarifa nacional por rango de peso, el envío gratis, el peso por defecto, la tarifa plana de los mayoristas que
- * despachan directo, Zipnova y el seguimiento de Andreani.
+ * Configuración › Envíos: una tarifa nacional por rango de peso, el envío gratis, el peso por defecto, el envío de los mayoristas que
+ * despachan directo (New Bytes por cotización, los demás con tarifa plana), Zipnova y el seguimiento de Andreani.
  */
 export function EnviosTab() {
   const [tarifas, setTarifas] = useState<Tarifa[]>([]);
