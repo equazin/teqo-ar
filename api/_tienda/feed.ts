@@ -5,7 +5,7 @@ import { codificarDireccionDeImagen } from "../_shared/direccionDeImagen.js";
 import { fail, methodNotAllowed } from "../_shared/http.js";
 import { esFecha } from "../_shared/preventa.js";
 import { getSupabaseAdmin } from "../_shared/supabaseServer.js";
-import { ETIQUETA_DE_ENVIO_GRATIS } from "./envios.js";
+import { ETIQUETA_DE_ENVIO_GRATIS, productosQueCotizaNewBytes } from "./envios.js";
 
 /**
  * Feed de productos para Google Merchant Center (RSS 2.0 con el espacio de nombres g:). El catálogo de Meta lee
@@ -18,7 +18,9 @@ import { ETIQUETA_DE_ENVIO_GRATIS } from "./envios.js";
  * producto cuando el feed y la página no coinciden. El id es el SKU, igual al de los eventos de medición
  * (src/lib/tienda/medicion.ts), para que la publicidad reconozca el producto.
  * El envío se declara solo cuando es fijo: gratis (por monto o por etiqueta) o la tarifa plana de lo que despacha
- * un mayorista directo (tienda_envio_de_productos, migración 143). Lo que se cotiza por destino va sin costo.
+ * un mayorista directo (tienda_envio_de_productos, migración 143). Lo que se cotiza por destino va sin costo: lo
+ * que despacha Teqo y lo que despacha New Bytes, que cotiza cada envío (su tarifa plana es solo un respaldo de la
+ * compra y no se anuncia).
  * La ficha técnica pública (la que muestra la página) va tres veces, porque Google la busca en los tres lugares:
  * como detalles del producto, como color y al final de la descripción. Merchant Center marca los productos a los
  * que les faltan en la descripción los datos que la gente filtra (en un mouse: sensibilidad, botones y color).
@@ -89,9 +91,11 @@ interface CategoriaDelFeed {
   padre_id: number | null;
 }
 
-/** Cómo sale un producto: lo que despacha un mayorista directo paga una tarifa plana a todo el país. */
+/** Cómo sale un producto: lo que despacha un mayorista directo paga una tarifa plana a todo el país, salvo New Bytes. */
 interface EnvioDelProducto {
   directo: boolean;
+  /** Lo despacha New Bytes: el envío se cotiza con New Bytes según el destino, no tiene un costo fijo. */
+  porCotizacion: boolean;
   tarifa: number | null;
   demoraMin: number | null;
   demoraMax: number | null;
@@ -115,7 +119,11 @@ interface DatosDelFeed {
   envioGratisDesde: number | null;
 }
 
-/** Etiquetas de envío del feed: sirven para armar políticas de envío por grupo en Merchant Center. */
+/**
+ * Etiquetas de envío del feed: sirven para armar políticas de envío por grupo en Merchant Center. "se-cotiza" es
+ * todo lo que no tiene un costo fijo (paga la tabla por peso de Merchant Center); "despacho-directo", lo que
+ * despacha un mayorista con tarifa plana.
+ */
 const ENVIO_DIRECTO = "despacho-directo";
 const ENVIO_COTIZADO = "se-cotiza";
 
@@ -267,13 +275,15 @@ function itemDe(p: ProductoDelFeed, datos: DatosDelFeed): string | null {
   const peso = Number(p.peso_kg);
   const envioGratis = (datos.envioGratisDesde !== null && precio >= datos.envioGratisDesde) || tags.includes(ETIQUETA_DE_ENVIO_GRATIS);
   const envio = datos.envioPorProducto.get(Number(p.id));
-  const tarifaPlana = envio?.directo && envio.tarifa !== null && envio.tarifa >= 0 ? envio.tarifa : null;
+  // Se cotiza por destino lo que despacha Teqo y lo que despacha New Bytes.
+  const seCotiza = !envio?.directo || envio.porCotizacion;
+  const tarifaPlana = envio && !seCotiza && envio.tarifa !== null && envio.tarifa >= 0 ? envio.tarifa : null;
   // Se declara el costo solo cuando es fijo: gratis, o la tarifa plana del despacho directo. Lo que se cotiza por
   // destino no lleva costo: Google no admite un valor que pueda quedar corto.
   const costoDelEnvio = envioGratis ? 0 : tarifaPlana;
   // Lo que se cotiza por destino paga en Merchant Center una tabla por peso: va el peso que cobra el correo. El
   // resto informa su peso real, si lo tiene.
-  const pesoDeEnvio = envio && !envio.directo && envio.pesoFacturable !== null ? envio.pesoFacturable : Number.isFinite(peso) && peso > 0 ? peso : null;
+  const pesoDeEnvio = envio && seCotiza && envio.pesoFacturable !== null ? envio.pesoFacturable : Number.isFinite(peso) && peso > 0 ? peso : null;
 
   const lineas = [
     etiqueta("id", id),
@@ -293,7 +303,7 @@ function itemDe(p: ProductoDelFeed, datos: DatosDelFeed): string | null {
     ...(color ? [etiqueta("color", color)] : []),
     ...ficha.map(bloqueDeDetalle),
     ...(pesoDeEnvio !== null ? [etiqueta("shipping_weight", `${Number(pesoDeEnvio.toFixed(3))} kg`)] : []),
-    etiqueta("shipping_label", envio?.directo ? ENVIO_DIRECTO : ENVIO_COTIZADO),
+    etiqueta("shipping_label", seCotiza ? ENVIO_COTIZADO : ENVIO_DIRECTO),
     ...(costoDelEnvio !== null ? [bloqueDeEnvio(costoDelEnvio, envio?.directo ? envio : null)] : []),
   ];
   return `    <item>\n${lineas.join("\n")}\n    </item>`;
@@ -343,6 +353,7 @@ async function leerEnvioPorProducto(): Promise<Map<number, EnvioDelProducto>> {
       const pesoFacturable = Math.max(pesoReal ?? 0, pesoDelVolumen ?? 0);
       envios.set(Number(fila.product_id), {
         directo: fila.directo === true,
+        porCotizacion: false,
         tarifa: numeroONulo(fila.tarifa),
         demoraMin: numeroONulo(fila.demora_dias_min),
         demoraMax: numeroONulo(fila.demora_dias_max),
@@ -350,6 +361,11 @@ async function leerEnvioPorProducto(): Promise<Map<number, EnvioDelProducto>> {
       });
     }
     if (filas.length < POR_PAGINA) break;
+  }
+  const directos = [...envios].filter(([, envio]) => envio.directo).map(([id]) => id);
+  for (const id of await productosQueCotizaNewBytes(supabase, directos)) {
+    const envio = envios.get(id);
+    if (envio) envio.porCotizacion = true;
   }
   return envios;
 }

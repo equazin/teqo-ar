@@ -323,6 +323,35 @@ export function filaQueDespacha(filas: FilaDeMayorista[]): FilaDeMayorista | nul
   return ordenadas[0] ?? null;
 }
 
+/** New Bytes entre los mayoristas que despachan directo, y si es el único. Nulo si no está. */
+async function newBytesEntreLosDirectos(supabase: Supabase): Promise<{ id: string; unico: boolean } | null> {
+  const { data, error } = await supabase.from("suppliers").select("id, name, despacho_directo");
+  if (error) throw new Error(`No se pudieron leer los mayoristas: ${error.message}`);
+  const directos = ((data ?? []) as Array<{ id: string; name: string | null; despacho_directo: boolean | null }>).filter((p) => p.despacho_directo === true);
+  const newBytes = directos.find((p) => esNewBytes(p.name));
+  return newBytes ? { id: newBytes.id, unico: directos.length === 1 } : null;
+}
+
+/** De a cuántos productos se le pregunta a la base por sus mayoristas (la consulta viaja en la dirección). */
+const PRODUCTOS_POR_CONSULTA = 200;
+
+/** Las filas de mayoristas de esos productos, por producto. */
+async function filasDeMayoristas(supabase: Supabase, ids: number[]): Promise<Map<number, FilaDeMayorista[]>> {
+  const porProducto = new Map<number, FilaDeMayorista[]>();
+  for (let desde = 0; desde < ids.length; desde += PRODUCTOS_POR_CONSULTA) {
+    const { data, error } = await supabase
+      .from("product_suppliers")
+      .select("id, product_id, supplier_id, external_id, active, stock_available, stock_reserved, cost_price")
+      .in("product_id", ids.slice(desde, desde + PRODUCTOS_POR_CONSULTA));
+    if (error) throw new Error(`No se pudieron leer los mayoristas de los productos: ${error.message}`);
+    for (const fila of (data ?? []) as FilaDeMayorista[]) {
+      const id = Number(fila.product_id);
+      porProducto.set(id, [...(porProducto.get(id) ?? []), fila]);
+    }
+  }
+  return porProducto;
+}
+
 /**
  * De los productos que despacha un mayorista directo (lo decide la base, en tienda_envio_partes), cuáles despacha New
  * Bytes, con su código en New Bytes (nulo si falta o no es un número: ese producto no se puede cotizar). Si New Bytes
@@ -330,31 +359,32 @@ export function filaQueDespacha(filas: FilaDeMayorista[]): FilaDeMayorista | nul
  */
 async function codigosDeNewBytes(supabase: Supabase, directos: ParteDelEnvio[]): Promise<Map<number, number | null>> {
   const codigos = new Map<number, number | null>();
-  const { data: proveedores, error } = await supabase.from("suppliers").select("id, name, despacho_directo");
-  if (error) throw new Error(`No se pudo cotizar el envío: ${error.message}`);
-  const mayoristasDirectos = ((proveedores ?? []) as Array<{ id: string; name: string | null; despacho_directo: boolean | null }>).filter((p) => p.despacho_directo === true);
-  const newBytes = mayoristasDirectos.find((p) => esNewBytes(p.name));
+  const newBytes = await newBytesEntreLosDirectos(supabase);
   if (!newBytes) return codigos;
-  const unicoDirecto = mayoristasDirectos.length === 1;
   const ids = [...new Set(directos.map((p) => p.product_id))];
-  const { data: filas, error: errorDeFilas } = await supabase
-    .from("product_suppliers")
-    .select("id, product_id, supplier_id, external_id, active, stock_available, stock_reserved, cost_price")
-    .in("product_id", ids);
-  if (errorDeFilas) throw new Error(`No se pudo cotizar el envío: ${errorDeFilas.message}`);
-  const porProducto = new Map<number, FilaDeMayorista[]>();
-  for (const fila of (filas ?? []) as FilaDeMayorista[]) {
-    const id = Number(fila.product_id);
-    porProducto.set(id, [...(porProducto.get(id) ?? []), fila]);
-  }
+  const porProducto = await filasDeMayoristas(supabase, ids);
   for (const productoId of ids) {
     const lista = porProducto.get(productoId) ?? [];
-    const despacha = filaQueDespacha(unicoDirecto ? lista.filter((f) => f.supplier_id === newBytes.id) : lista);
-    if (!unicoDirecto && despacha?.supplier_id !== newBytes.id) continue;
+    const despacha = filaQueDespacha(newBytes.unico ? lista.filter((f) => f.supplier_id === newBytes.id) : lista);
+    if (!newBytes.unico && despacha?.supplier_id !== newBytes.id) continue;
     const codigo = Number(String(despacha?.external_id ?? "").trim() || Number.NaN);
     codigos.set(productoId, Number.isInteger(codigo) && codigo > 0 ? codigo : null);
   }
   return codigos;
+}
+
+/**
+ * De esos productos de despacho directo, los que despacha New Bytes: su envío se cotiza con New Bytes según el
+ * destino, así que no tienen un costo fijo para anunciar. La usa el feed de productos.
+ */
+export async function productosQueCotizaNewBytes(supabase: Supabase, idsDirectos: number[]): Promise<Set<number>> {
+  const ids = [...new Set(idsDirectos)];
+  if (ids.length === 0) return new Set();
+  const newBytes = await newBytesEntreLosDirectos(supabase);
+  if (!newBytes) return new Set();
+  if (newBytes.unico) return new Set(ids);
+  const porProducto = await filasDeMayoristas(supabase, ids);
+  return new Set(ids.filter((id) => filaQueDespacha(porProducto.get(id) ?? [])?.supplier_id === newBytes.id));
 }
 
 /**
