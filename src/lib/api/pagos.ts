@@ -135,6 +135,10 @@ export interface CompraNewBytesPreparada {
   pedido: { id: number; order_number: string; comprador: string | null; direccion: string; envio_cobrado: number | null };
   lineas: Array<{ nombre: string; sku: string | null; cantidad: number; id_del_mayorista: string | null; cobrado: number | null; costo: number | null }>;
   envios: OpcionDeEnvioNewBytes[];
+  /** Los que New Bytes cotizó sin habilitarlos para dropshipping: se muestran, no se pueden elegir. */
+  envios_sin_dropshipping?: OpcionDeEnvioNewBytes[];
+  /** Por qué no se puede elegir Entregar, cuando no está entre los envíos. */
+  nota_de_envios?: string | null;
   medios: MedioDePagoNewBytes[];
 }
 

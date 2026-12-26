@@ -6,10 +6,12 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { comprarANewBytes, prepararCompraNewBytes, type CompraNewBytesPreparada } from "@/lib/api/pagos";
+import { comprarANewBytes, prepararCompraNewBytes, type CompraNewBytesPreparada, type OpcionDeEnvioNewBytes } from "@/lib/api/pagos";
 
 const formatoPesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 });
 const pesos = (valor: number | null) => (valor === null ? "sin dato" : formatoPesos.format(valor));
+const plazo = (o: OpcionDeEnvioNewBytes) => (o.dias !== null ? ` · ${o.dias} ${o.dias === 1 ? "día" : "días"}` : o.estimado ? ` · ${o.estimado}` : "");
+const detalleDelEnvio = (o: OpcionDeEnvioNewBytes) => `${o.nombre} · ${pesos(o.costo)}${plazo(o)}`;
 
 const MODO: Record<CompraNewBytesPreparada["modo"], string> = {
   apagado: "Las compras a New Bytes están apagadas: podés ver la compra, pero no hacerla.",
@@ -53,6 +55,7 @@ export function PedirANewBytes({ orderId, abierto, alCerrar, alPedir }: { orderI
   }, [abierto, orderId]);
 
   const envio = datos?.envios.find((o) => String(o.id) === envioId) ?? null;
+  const sinDropshipping = datos?.envios_sin_dropshipping ?? [];
   const cobrado = datos?.lineas.reduce((suma, l) => suma + (l.cobrado ?? 0), 0) ?? 0;
   const listo = Boolean(datos?.puede_comprar && envio && medioId && (!datos.hay_que_revisar || revisado)) && !comprando && !hecha;
 
@@ -111,20 +114,32 @@ export function PedirANewBytes({ orderId, abierto, alCerrar, alPedir }: { orderI
               </p>
             </section>
 
-            {datos.envios.length > 0 && (
+            {(datos.envios.length > 0 || sinDropshipping.length > 0 || datos.nota_de_envios) && (
               <section className="space-y-2">
                 <p className="font-bold">Envío con dropshipping</p>
-                <RadioGroup value={envioId} onValueChange={setEnvioId}>
-                  {datos.envios.map((o) => (
-                    <div key={o.id} className="flex items-center gap-2">
-                      <RadioGroupItem value={String(o.id)} id={`nb-envio-${o.id}`} />
-                      <Label htmlFor={`nb-envio-${o.id}`} className="font-normal">
-                        {o.nombre} · {pesos(o.costo)}
-                        {o.dias !== null ? ` · ${o.dias} días` : o.estimado ? ` · ${o.estimado}` : ""}
-                      </Label>
-                    </div>
-                  ))}
-                </RadioGroup>
+                {datos.envios.length > 0 && (
+                  <RadioGroup value={envioId} onValueChange={setEnvioId}>
+                    {datos.envios.map((o) => (
+                      <div key={o.id} className="flex items-center gap-2">
+                        <RadioGroupItem value={String(o.id)} id={`nb-envio-${o.id}`} />
+                        <Label htmlFor={`nb-envio-${o.id}`} className="font-normal">
+                          {detalleDelEnvio(o)}
+                        </Label>
+                      </div>
+                    ))}
+                  </RadioGroup>
+                )}
+                {sinDropshipping.length > 0 && (
+                  <div className="space-y-0.5 text-xs text-muted-foreground">
+                    <p>New Bytes {datos.envios.length > 0 ? "también cotizó" : "cotizó"} estos envíos, pero no los marca como habilitados para dropshipping:</p>
+                    <ul className="list-disc pl-4">
+                      {sinDropshipping.map((o) => (
+                        <li key={o.id}>{detalleDelEnvio(o)}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {datos.nota_de_envios && <p className="text-xs text-muted-foreground">{datos.nota_de_envios}</p>}
               </section>
             )}
 

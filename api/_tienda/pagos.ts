@@ -16,6 +16,7 @@ import {
   comprarConDropshipping,
   cotizarDropshipping,
   direccionParaNewBytes,
+  enviosParaElegir,
   ErrorDeNewBytes,
   mediosDePagoDeNewBytes,
   modoDeCompras,
@@ -1144,6 +1145,8 @@ async function prepararCompraNewBytes(req: VercelRequest, res: VercelResponse) {
 
   const avisos: string[] = [];
   let envios: Awaited<ReturnType<typeof cotizarDropshipping>>["opciones"] = [];
+  let enviosSinDropshipping: typeof envios = [];
+  let notaDeEnvios: string | null = null;
   let medios: Awaited<ReturnType<typeof mediosDePagoDeNewBytes>> = [];
   if (motivos.length === 0) {
     const direccion = direccionParaNewBytes(pedido.direccion_envio, pedido.comprador_telefono);
@@ -1151,8 +1154,10 @@ async function prepararCompraNewBytes(req: VercelRequest, res: VercelResponse) {
     const items = lineas.map((l) => ({ productId: Number(l.id_del_mayorista), cantidad: l.cantidad }));
     const [cotizacion, leidos] = await Promise.allSettled([cotizarDropshipping(base, items, cp), mediosDePagoDeNewBytes(base)]);
     if (cotizacion.status === "fulfilled") {
-      const conDato = cotizacion.value.opciones.some((o) => o.dropshipping !== null);
-      envios = conDato ? cotizacion.value.opciones.filter((o) => o.dropshipping === true) : cotizacion.value.opciones;
+      const repartidos = enviosParaElegir(cotizacion.value.opciones);
+      envios = repartidos.elegibles;
+      enviosSinDropshipping = repartidos.sinDropshipping;
+      notaDeEnvios = repartidos.notaDeEntregar;
       if (envios.length === 0) motivos.push("New Bytes no ofrece envío con dropshipping a ese código postal para estos productos.");
       if (cotizacion.value.estimada) avisos.push("New Bytes marca la cotización del envío como estimada.");
     } else {
@@ -1189,6 +1194,8 @@ async function prepararCompraNewBytes(req: VercelRequest, res: VercelResponse) {
     },
     lineas,
     envios,
+    envios_sin_dropshipping: enviosSinDropshipping,
+    nota_de_envios: notaDeEnvios,
     medios,
   });
 }

@@ -176,6 +176,35 @@ export function leerCotizacionDelCarrito(json: unknown): { opciones: OpcionDeEnv
   return { opciones, paquete: paqueteDe(r.datosBulto ?? r.package) };
 }
 
+const esEntregar = (o: OpcionDeEnvioNb): boolean => /\bentregar\b/i.test(o.nombre);
+
+export interface EnviosParaElegir {
+  /** Los que se pueden elegir para la compra con dropshipping. */
+  elegibles: OpcionDeEnvioNb[];
+  /** Los que New Bytes cotizó sin marcarlos como habilitados para dropshipping: se muestran, no se eligen. */
+  sinDropshipping: OpcionDeEnvioNb[];
+  /** Por qué no se puede elegir Entregar; null si se puede o si New Bytes no cotizó ningún envío. */
+  notaDeEntregar: string | null;
+}
+
+/**
+ * Reparte la cotización de dropshipping. Si New Bytes dice qué envíos tienen dropshipping, se eligen solo esos y los
+ * demás quedan a la vista; si no lo dice de ninguno, se pueden elegir todos. El envío de los productos de New Bytes se
+ * cobra con la tarifa de Entregar (Configuración › Envíos): cuando Entregar no se puede elegir, se dice por qué.
+ */
+export function enviosParaElegir(opciones: OpcionDeEnvioNb[]): EnviosParaElegir {
+  const conDato = opciones.some((o) => o.dropshipping !== null);
+  const elegibles = conDato ? opciones.filter((o) => o.dropshipping === true) : opciones;
+  const sinDropshipping = conDato ? opciones.filter((o) => o.dropshipping !== true) : [];
+  let notaDeEntregar: string | null = null;
+  if (opciones.length > 0 && !elegibles.some(esEntregar)) {
+    notaDeEntregar = sinDropshipping.some(esEntregar)
+      ? "New Bytes cotizó Entregar para este envío, pero no lo marca como habilitado para dropshipping."
+      : "New Bytes no cotizó Entregar para este código postal y estos productos.";
+  }
+  return { elegibles, sinDropshipping, notaDeEntregar };
+}
+
 /** GET /carrito/mediosDePago: [{payMethodId, description, interest}]. */
 export function leerMediosDePago(json: unknown): MedioDePagoNb[] {
   return lista(json, ["data", "mediosDePago", "payMethods", "items", "result"]).flatMap((m) => {

@@ -3,6 +3,7 @@ import {
   baseDeCompras,
   comprarConDropshipping,
   direccionParaNewBytes,
+  enviosParaElegir,
   ErrorDeNewBytes,
   estadoPorIntento,
   leerCotizacionDelCarrito,
@@ -206,5 +207,52 @@ describe("compra con dropshipping (API simulada)", () => {
   it("no acepta el medio de pago de retiro en sucursal", async () => {
     await expect(comprarConDropshipping({ ...compra(), medioDePagoId: 5 })).rejects.toThrow(/solo para retirar/);
     expect(llamadas).toHaveLength(0);
+  });
+});
+
+describe("envíos para elegir en la compra con dropshipping", () => {
+  const opcion = (id: number, nombre: string, dropshipping: boolean | null) => ({ id, nombre, costo: 1000, dias: 3, estimado: null, dropshipping });
+
+  it("con Entregar habilitado no hay nada que aclarar", () => {
+    const r = enviosParaElegir([opcion(4041, "A domicilio por OCA", true), opcion(4065, "A domicilio por Andreani", true), opcion(4069, "A domicilio por Entregar", true)]);
+    expect(r.elegibles.map((o) => o.id)).toEqual([4041, 4065, 4069]);
+    expect(r.sinDropshipping).toEqual([]);
+    expect(r.notaDeEntregar).toBeNull();
+  });
+
+  it("si New Bytes no cotiza Entregar, lo dice", () => {
+    const r = enviosParaElegir([opcion(4065, "A domicilio por Andreani", true)]);
+    expect(r.elegibles.map((o) => o.id)).toEqual([4065]);
+    expect(r.sinDropshipping).toEqual([]);
+    expect(r.notaDeEntregar).toBe("New Bytes no cotizó Entregar para este código postal y estos productos.");
+  });
+
+  it("un envío sin dropshipping queda a la vista, pero no se puede elegir", () => {
+    const r = enviosParaElegir([opcion(4065, "A domicilio por Andreani", true), opcion(4069, "A domicilio por Entregar", false)]);
+    expect(r.elegibles.map((o) => o.id)).toEqual([4065]);
+    expect(r.sinDropshipping.map((o) => o.id)).toEqual([4069]);
+    expect(r.notaDeEntregar).toBe("New Bytes cotizó Entregar para este envío, pero no lo marca como habilitado para dropshipping.");
+  });
+
+  it("si ningún envío tiene dropshipping, no queda ninguno para elegir y todos a la vista", () => {
+    const r = enviosParaElegir([opcion(4065, "A domicilio por Andreani", false), opcion(4069, "A domicilio por Entregar", false)]);
+    expect(r.elegibles).toEqual([]);
+    expect(r.sinDropshipping.map((o) => o.id)).toEqual([4065, 4069]);
+  });
+
+  it("si New Bytes no dice cuáles tienen dropshipping, se pueden elegir todos", () => {
+    const r = enviosParaElegir([opcion(4065, "A domicilio por Andreani", null), opcion(4069, "A domicilio por Entregar", null)]);
+    expect(r.elegibles.map((o) => o.id)).toEqual([4065, 4069]);
+    expect(r.sinDropshipping).toEqual([]);
+    expect(r.notaDeEntregar).toBeNull();
+  });
+
+  it("sin ninguna cotización no agrega una nota", () => {
+    expect(enviosParaElegir([])).toEqual({ elegibles: [], sinDropshipping: [], notaDeEntregar: null });
+  });
+
+  it("no toma por Entregar un nombre que solo se le parece", () => {
+    const r = enviosParaElegir([opcion(1, "A entregarse en sucursal", true)]);
+    expect(r.notaDeEntregar).toBe("New Bytes no cotizó Entregar para este código postal y estos productos.");
   });
 });
