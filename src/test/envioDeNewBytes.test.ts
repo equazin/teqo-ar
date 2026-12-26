@@ -28,6 +28,8 @@ const estado = {
   filas: [] as FilaDeMayorista[],
   etiquetas: [] as Array<{ id: number; tags: string[] }>,
   porPeso: null as Record<string, unknown> | null,
+  /** Lo que contesta la tabla por peso del carrito entero (tienda_cotizar_envio_carrito), sin Zipnova. */
+  carrito: null as Record<string, unknown> | null,
   rpc: [] as string[],
   guardadas: [] as Array<Record<string, unknown>>,
 };
@@ -66,6 +68,7 @@ const base = {
     estado.rpc.push(nombre);
     if (nombre === "tienda_envio_partes") return { data: estado.partes, error: null };
     if (nombre === "tienda_cotizar_envio") return { data: estado.porPeso ? [estado.porPeso] : [], error: null };
+    if (nombre === "tienda_cotizar_envio_carrito") return { data: estado.carrito ? [estado.carrito] : [], error: null };
     return { data: [], error: null };
   },
 };
@@ -148,6 +151,7 @@ beforeEach(() => {
   estado.filas = [fila(1, NB)];
   estado.etiquetas = [];
   estado.porPeso = null;
+  estado.carrito = null;
   estado.rpc = [];
   estado.guardadas = [];
   simulado.credencialesDeZipnova = true;
@@ -379,14 +383,40 @@ describe("Envío de otros mayoristas directos y carritos mezclados", () => {
     expect(simulado.newBytes).not.toHaveBeenCalled();
   });
 
-  it("un carrito sin nada de New Bytes no lo consulta", async () => {
+  it("un carrito sin nada de New Bytes no lo consulta y cotiza con Zipnova como siempre, a domicilio y a sucursal", async () => {
     estado.configuracion.push(zipnovaActivo);
     estado.partes = [parte(2, false)];
     estado.filas = [];
-    simulado.zipnova.mockResolvedValue([deZipnova(10, "Correo Uno", 10_000)]);
+    simulado.zipnova.mockResolvedValue([deZipnova(10, "Correo Uno", 10_000), deZipnova(10, "Correo Uno", 8_000, "pickup_point")]);
     const opciones = await cotizar([[2, 1]]);
-    expect(opciones.map((o) => o.precio)).toEqual([11_000]);
+    expect(opciones.map((o) => [o.id, o.precio, o.costo])).toEqual([
+      ["domicilio-10", 11_000, 10_000],
+      ["sucursal-10", 8_800, 8_000],
+    ]);
+    expect(opciones.every((o) => !("new_bytes" in o))).toBe(true);
     expect(simulado.newBytes).not.toHaveBeenCalled();
+    // Sin productos de mayoristas directos ni siquiera se leen los mayoristas.
+    expect(estado.rpc).toEqual(["tienda_envio_partes"]);
+  });
+
+  it("sin Zipnova, un carrito sin nada de New Bytes sigue saliendo de la tabla por peso del carrito", async () => {
+    estado.partes = [parte(2, false)];
+    estado.filas = [];
+    estado.carrito = { precio: 7_500, demora_dias_min: 2, demora_dias_max: 6, gratis: false, disponible: true };
+    expect(await cotizar([[2, 1]])).toEqual([
+      { id: "domicilio", forma: "domicilio", precio: 7_500, gratis: false, demora_dias_min: 2, demora_dias_max: 6, entrega_estimada: null, transporte: null, zipnova: null, costo: 7_500 },
+    ]);
+    expect(estado.rpc).toEqual(["tienda_envio_partes", "tienda_cotizar_envio_carrito"]);
+    expect(simulado.newBytes).not.toHaveBeenCalled();
+  });
+
+  it("sin Zipnova, la tarifa de respaldo de New Bytes se resuelve en la base como antes", async () => {
+    simulado.newBytes.mockRejectedValue(new Error("sin respuesta"));
+    estado.partes = [parte(1, true), parte(2, false)];
+    estado.filas = [fila(1, NB)];
+    estado.carrito = { precio: 9_000, demora_dias_min: 3, demora_dias_max: 6, gratis: false, disponible: true };
+    expect(await cotizar([[1, 1], [2, 1]])).toMatchObject([{ id: "domicilio", precio: 9_000, costo: 9_000 }]);
+    expect(estado.rpc).toContain("tienda_cotizar_envio_carrito");
   });
 });
 
@@ -457,5 +487,18 @@ describe("POST /api/envios?recurso=cotizar: lo que recibe el comprador", () => {
     estado.partes = [parte(1, true, { tarifa: null })];
     const r = await pedir(cuerpo, "10.0.0.3");
     expect(r.json?.data).toEqual({ opciones: [], error: "No pudimos cotizar el envío en este momento. Probá de nuevo en unos minutos." });
+  });
+
+  it("lo cotizado con la tarifa de respaldo no se guarda: la consulta siguiente vuelve a preguntarle a New Bytes", async () => {
+    simulado.newBytes.mockRejectedValueOnce(new Error("sin respuesta"));
+    const conRespaldo = await pedir(cuerpo, "10.0.0.4");
+    expect(conRespaldo.json?.data?.opciones).toMatchObject([{ id: "domicilio", precio: 9_000 }]);
+    // Se le da tiempo a lo que corre después de responder: no tiene que haber guardado nada.
+    await new Promise((listo) => setTimeout(listo, 20));
+    expect(estado.guardadas).toEqual([]);
+    const despues = await pedir(cuerpo, "10.0.0.4");
+    expect(despues.json?.data?.opciones).toMatchObject([{ id: "domicilio", precio: 27_110 }]);
+    expect(simulado.newBytes).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(estado.guardadas).toHaveLength(1));
   });
 });

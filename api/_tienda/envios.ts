@@ -409,6 +409,8 @@ interface EnvioDeLosDirectos {
   max: number | null;
   /** Lo que cotizó New Bytes, si parte es suya y respondió. */
   newBytes: EnvioDeNewBytes | null;
+  /** New Bytes no respondió y se cobró su tarifa plana de respaldo. */
+  respaldo: boolean;
 }
 
 /**
@@ -433,6 +435,7 @@ async function envioDeLosDirectos(
   let costo = tarifaDeOtros;
   let dias: number | null = null;
   let newBytes: EnvioDeNewBytes | null = null;
+  let respaldo = false;
   if (deNewBytes.length > 0) {
     const cotizado = await cotizarLoDeNewBytes(deNewBytes, codigos, destino.codigo_postal);
     if (cotizado === "sin-envio") return "sin-envio";
@@ -445,10 +448,11 @@ async function envioDeLosDirectos(
     } else {
       // New Bytes no respondió: la tarifa plana de respaldo. Sin tarifa cargada, no se vende a ciegas.
       if (deNewBytes.some((p) => p.tarifa === null)) return "sin-cotizar";
-      const respaldo = Math.max(...deNewBytes.map((p) => p.tarifa ?? 0));
-      console.warn(`[envios] Se cobra la tarifa de respaldo de New Bytes (${respaldo}) al código postal ${destino.codigo_postal}.`);
-      precio = Math.max(precio, respaldo);
-      costo += respaldo;
+      const tarifaDeRespaldo = Math.max(...deNewBytes.map((p) => p.tarifa ?? 0));
+      console.warn(`[envios] Se cobra la tarifa de respaldo de New Bytes (${tarifaDeRespaldo}) al código postal ${destino.codigo_postal}.`);
+      precio = Math.max(precio, tarifaDeRespaldo);
+      costo += tarifaDeRespaldo;
+      respaldo = true;
     }
   }
   const minCargado = directos.reduce<number | null>((m, p) => mayor(m, p.demora_dias_min), null);
@@ -456,7 +460,7 @@ async function envioDeLosDirectos(
   // El plazo cargado en el panel no promete menos de lo que estima New Bytes; sin plazo cargado, no se promete ninguno.
   const min = minCargado === null ? null : mayor(minCargado, dias);
   const max = maxCargado === null ? null : mayor(maxCargado, mayor(min, dias));
-  return { precio, costo, min, max, newBytes };
+  return { precio, costo, min, max, newBytes, respaldo };
 }
 
 /** Las opciones de envío de un carrito a un destino. La usan la cotización pública y el checkout. */
@@ -464,15 +468,19 @@ export async function opcionesDeEnvio(supabase: Supabase, items: ItemDelEnvio[],
   return (await opcionesConMotivo(supabase, items, subtotal, destino)).opciones;
 }
 
-/** Las opciones de envío y, si no hay ninguna por lo que despacha un mayorista, el motivo (para decírselo al comprador). */
+/**
+ * Las opciones de envío y, si no hay ninguna por lo que despacha un mayorista, el motivo (para decírselo al comprador).
+ * `respaldo` avisa que New Bytes no respondió y se cobró su tarifa plana: esa cotización no se guarda.
+ */
 async function opcionesConMotivo(
   supabase: Supabase,
   items: ItemDelEnvio[],
   subtotal: number,
   destino: DestinoDelEnvio,
-): Promise<{ opciones: OpcionDeEnvio[]; motivo: MotivoSinEnvio | null }> {
-  const sinOpciones = (motivo: MotivoSinEnvio | null = null) => ({ opciones: [] as OpcionDeEnvio[], motivo });
-  const con = (opciones: OpcionDeEnvio[]) => ({ opciones, motivo: null });
+): Promise<{ opciones: OpcionDeEnvio[]; motivo: MotivoSinEnvio | null; respaldo: boolean }> {
+  let respaldo = false;
+  const sinOpciones = (motivo: MotivoSinEnvio | null = null) => ({ opciones: [] as OpcionDeEnvio[], motivo, respaldo: false });
+  const con = (opciones: OpcionDeEnvio[]) => ({ opciones, motivo: null, respaldo });
   const partes = await partesDelEnvio(supabase, items);
   if (partes.length === 0) return sinOpciones();
   const { zipnova, gratisDesde, redondeo, newBytes } = await leerConfiguracion(supabase);
@@ -500,6 +508,7 @@ async function opcionesConMotivo(
   if (typeof deLosDirectos === "string") return sinOpciones(deLosDirectos);
   if (directos.length > 0 && deLosDirectos === null) return sinOpciones();
   const directo = deLosDirectos;
+  respaldo = directo?.respaldo ?? false;
   const deNewBytes = directo?.newBytes ? { new_bytes: directo.newBytes } : {};
 
   // Solo productos de mayoristas directos: a domicilio.
@@ -684,11 +693,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 // una clave que sale del carrito, el subtotal y el destino: al confirmar la compra se reutiliza en vez de consultar
 // otra vez. La guarda y la lee solo el servidor, así que el precio del envío sigue sin salir del navegador.
 const MINUTOS_QUE_VALE_UNA_COTIZACION = 30;
+/** Sube cuando cambia la forma de cotizar: una cotización guardada con las reglas de antes no se reutiliza. */
+const REGLAS_DE_COTIZACION = 2;
 
 function claveDeCotizacion(items: ItemDelEnvio[], subtotal: number, destino: DestinoDelEnvio): string {
   const cantidades = new Map<number, number>();
   for (const i of items) cantidades.set(i.product_id, (cantidades.get(i.product_id) ?? 0) + i.cantidad);
   const texto = JSON.stringify({
+    reglas: REGLAS_DE_COTIZACION,
     items: [...cantidades].sort((a, b) => a[0] - b[0]),
     subtotal: Math.round(subtotal * 100) / 100,
     codigo_postal: destino.codigo_postal.trim(),
@@ -772,9 +784,10 @@ async function cotizar(req: VercelRequest, res: VercelResponse) {
       waitUntil(guardarCotizacion(supabase, items, subtotal, destino, guardada));
       return ok(res, { opciones: paraEsteCheckout(guardada) });
     }
-    const { opciones, motivo } = await opcionesConMotivo(supabase, items, subtotal, destino);
+    const { opciones, motivo, respaldo } = await opcionesConMotivo(supabase, items, subtotal, destino);
     // Se guarda después de responder: al confirmar la compra el servidor la reutiliza y no consulta otra vez al correo.
-    waitUntil(guardarCotizacion(supabase, items, subtotal, destino, opciones));
+    // Lo cotizado con la tarifa de respaldo no se guarda: la próxima consulta y la compra vuelven a preguntarle a New Bytes.
+    if (!respaldo) waitUntil(guardarCotizacion(supabase, items, subtotal, destino, opciones));
     return ok(res, { opciones: paraEsteCheckout(opciones), ...(opciones.length === 0 && motivo ? { error: MENSAJE_SIN_ENVIO[motivo] } : {}) });
   } catch (e: unknown) {
     console.error("[envios:cotizar]", mensaje(e));
