@@ -200,7 +200,8 @@ function PedidoPorMail({
         <span className="min-w-0 space-y-1">
           <span className="block text-sm font-bold">{titulo}</span>
           <span className="block text-[13px] text-muted-foreground">
-            A los 10 días de entregada cada compra le llega un mail, uno solo, para opinar sobre la tienda y los productos.
+            A los 10 días de entregada cada compra le llega un mail, uno solo, para opinar sobre la tienda y los productos. Para pedirla antes, abrí la
+            compra en Pedidos: en el resumen está el enlace para mandárselo por WhatsApp o por mail.
           </span>
           <span className="block text-[13px]">{desde ? `Encendido desde el ${fechaYHora(desde)}.` : "Apagado."}</span>
           {porPedir > 0 && (

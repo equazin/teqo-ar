@@ -193,3 +193,39 @@ export function senalesDe(opinion: Pick<OpinionDelPanel, "titulo" | "texto">): A
   if (PARECE_UN_ENLACE.test(sinEmails)) senales.push("enlace");
   return senales;
 }
+
+// ── Pedirle la opinión a una compra antes del mail de los 10 días ───────────────────────────────────────────────────
+
+/** Cómo está el pedido de opinión de una compra entregada (recurso pedir de api/_tienda/opiniones.ts). */
+export interface PedidoDeOpinion {
+  numero: string;
+  /** Si se le puede pasar el enlace ahora. */
+  disponible: boolean;
+  motivo: string | null;
+  /** El enlace para opinar: el mismo del mail. Nulo si no está disponible. */
+  enlace: string | null;
+  mail: { se_puede: boolean; motivo: string | null; enviado_en: string | null; confirmado: boolean };
+  /** Cuántas opiniones dejó ya esa compra y si le queda algo por opinar. */
+  opiniones: number;
+  queda_por_opinar: boolean;
+  /** Solo cuando se pidió mandar el mail: cómo terminó. */
+  envio?: { enviado: boolean; motivo: string | null };
+}
+
+async function pedirOpinion(orderId: number, mandar: boolean): Promise<PedidoDeOpinion> {
+  const respuesta = await fetch("/api/tienda?modulo=opiniones&recurso=pedir", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(await encabezadosDelPanel()) },
+    body: JSON.stringify({ order_id: orderId, mandar }),
+  });
+  const json = (await respuesta.json().catch(() => ({}))) as { ok?: boolean; data?: unknown; error?: string };
+  if (!respuesta.ok || json.ok === false) throw new Error(json.error ?? `No se pudo leer el pedido de opinión (error ${respuesta.status}).`);
+  if (!esObjeto(json.data)) throw new Error("El servidor no devolvió el pedido de opinión. Probá de nuevo en un rato.");
+  return json.data as unknown as PedidoDeOpinion;
+}
+
+/** El enlace para opinar de una compra entregada y cómo está su pedido de opinión. */
+export const leerPedidoDeOpinion = (orderId: number): Promise<PedidoDeOpinion> => pedirOpinion(orderId, false);
+
+/** Le manda ahora el mail para opinar (el mismo que sale solo a los 10 días) y devuelve cómo quedó. */
+export const mandarPedidoDeOpinion = (orderId: number): Promise<PedidoDeOpinion> => pedirOpinion(orderId, true);

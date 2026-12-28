@@ -2,7 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { waitUntil } from "@vercel/functions";
 import { z } from "zod";
 
-import { avisarAlComprador, avisarDespues, productosDeLaCompra, sitioPublico } from "../_shared/avisos.js";
+import { avisarAlComprador, avisarDespues, productosDeLaCompra, sitioPublico, tokenParaOpinar } from "../_shared/avisos.js";
 import { fail, methodNotAllowed, ok } from "../_shared/http.js";
 import { createMailerTransport, getDefaultFromEmail, sanitizeHeaderText } from "../_shared/mailer.js";
 import { getRoleFromRequest } from "../_shared/roles.js";
@@ -18,6 +18,8 @@ import { getSupabaseAdmin, getSupabaseClient } from "../_shared/supabaseServer.j
  *   POST enviar             público: guarda las opiniones (quedan para revisar) y le avisa al admin
  *   POST frenar {token}      público: esa persona no recibe más pedidos de opinión
  *   POST revisar             panel: publicar, ocultar, responder, editar o volver a revisar una opinión
+ *   POST pedir {order_id}    panel: el enlace para opinar de una compra entregada, para pasárselo antes del mail (por
+ *                            WhatsApp o a mano); con mandar, le sale ahora ese mismo mail y el automático no lo repite
  *
  * A quién pedirle la opinión y cuándo lo decide la base (opiniones_pendientes y opinion_freno, migración 158). Lo
  * público solo conoce el token del enlace del mail, que no sirve para ver la compra: solo para opinar sobre ella.
@@ -144,6 +146,7 @@ const revisarSchema = z.discriminatedUnion("accion", [
  * Los mensajes de los esquemas son para quien opina o revisa; lo que no tiene uno propio (un tipo equivocado, una
  * acción desconocida) dice lo mismo para todo, en vez del mensaje en inglés de zod.
  */
+const pedirSchema = z.object({ order_id: z.coerce.number().int().positive(), mandar: z.boolean().optional() });
 const mensajeGenerico: z.ZodErrorMap = () => ({ message: DATOS_A_REVISAR });
 const primerError = (error: z.ZodError): string => error.issues[0]?.message ?? DATOS_A_REVISAR;
 
@@ -539,7 +542,97 @@ async function revisar(req: VercelRequest, res: VercelResponse) {
   return ok(res, { opinion: await filaDelPanel(opinion) });
 }
 
-const RECURSOS: Record<string, (req: VercelRequest, res: VercelResponse) => Promise<unknown>> = { correr, formulario, enviar, frenar, revisar };
+// ── El panel: pedirle la opinión a una compra sin esperar el mail de los 10 días ──
+
+/** Por qué no se le pasa el enlace a una compra, dicho para quien la atiende en el panel. */
+const MOTIVO_PARA_EL_PANEL: Record<string, string> = {
+  no_entregada: "A esta compra le falta la fecha de entrega: sin eso no se puede opinar.",
+  reintegrada: "La compra se reintegró: no queda para opinar.",
+  arrepentimiento: "La compra tiene un pedido de arrepentimiento: no queda para opinar.",
+  frenado: "Esa persona pidió que no le pidamos más opiniones.",
+};
+
+/** Cómo está el pedido de opinión de una compra, para el resumen del pedido del panel. */
+interface PedidoDeOpinion {
+  numero: string;
+  /** Si se le puede pasar el enlace ahora. */
+  disponible: boolean;
+  motivo: string | null;
+  /** El enlace para opinar: el mismo del mail. Nulo si no está disponible. */
+  enlace: string | null;
+  mail: { se_puede: boolean; motivo: string | null; enviado_en: string | null; confirmado: boolean };
+  /** Cuántas opiniones dejó ya esa compra y si le queda algo por opinar. */
+  opiniones: number;
+  queda_por_opinar: boolean;
+  /** Solo cuando se pidió mandar el mail: cómo terminó. */
+  envio?: { enviado: boolean; motivo: string | null };
+}
+
+/**
+ * El enlace para opinar de una compra entregada, para pasárselo sin esperar el mail de los 10 días. Las reglas son las
+ * mismas del mail y del formulario (opinion_freno): la compra tiene que figurar entregada. Con `mandar` sale ahora el
+ * mismo mail, que queda anotado: el automático no lo repite.
+ */
+async function pedir(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== "POST") return methodNotAllowed(res, ["POST"]);
+  const { panel } = await quienRevisa(req);
+  if (!panel) return fail(res, "Solo para el panel", 403);
+  const parseado = pedirSchema.safeParse(req.body ?? {});
+  if (!parseado.success) return fail(res, "Falta la compra.");
+  const orderId = parseado.data.order_id;
+
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase.from("orders").select("id, order_number, origen").eq("id", orderId).maybeSingle();
+  if (error) throw new Error(error.message);
+  const compra = data as { id: number; order_number: string; origen: string | null } | null;
+  if (!compra || compra.origen !== "tienda") return fail(res, "No encontramos esa compra de la tienda.", 404);
+
+  const [ya, productos] = await Promise.all([yaOpinado(orderId), productosDeLaCompra(orderId)]);
+  const quedaPorOpinar = !ya.tienda || productos.some((p) => !ya.productos.has(p.id));
+
+  let envio: PedidoDeOpinion["envio"];
+  if (parseado.data.mandar) {
+    if (!quedaPorOpinar) {
+      envio = { enviado: false, motivo: "Ya opinó sobre toda la compra: no hace falta pedirle nada más." };
+    } else {
+      // Pedido a mano desde el panel: sale aunque ya se haya mandado. Si no corresponde, avisarAlComprador dice por qué.
+      const resultado = await avisarAlComprador(orderId, "opinion", { reenviar: true });
+      envio = resultado.enviado ? { enviado: true, motivo: null } : { enviado: false, motivo: resultado.motivo };
+    }
+  }
+
+  const freno = await frenoDe(orderId);
+  // El enlace se pasa solo si con él se puede opinar, y nunca a quien pidió que no le pidamos más opiniones.
+  const disponible = !noDisponible(freno) && freno !== "frenado";
+  const { data: anotado, error: errorDelMail } = await supabase
+    .from("avisos_al_comprador")
+    .select("enviado_en, confirmado_en")
+    .eq("order_id", orderId)
+    .eq("tipo", "opinion")
+    .maybeSingle();
+  if (errorDelMail) throw new Error(errorDelMail.message);
+  const mail = anotado as { enviado_en: string | null; confirmado_en: string | null } | null;
+
+  const respuesta: PedidoDeOpinion = {
+    numero: compra.order_number,
+    disponible,
+    motivo: disponible ? null : (MOTIVO_PARA_EL_PANEL[freno ?? ""] ?? "A esta compra no se le puede pedir la opinión ahora."),
+    enlace: disponible ? `${sitioPublico()}/opinar?t=${await tokenParaOpinar(orderId)}` : null,
+    mail: {
+      // Sin email no hay mail, pero el enlace se puede pasar igual por WhatsApp.
+      se_puede: freno === null,
+      motivo: freno === "sin_email" ? "La compra no tiene email: pasale el enlace por WhatsApp." : null,
+      enviado_en: mail?.enviado_en ?? null,
+      confirmado: Boolean(mail?.confirmado_en),
+    },
+    opiniones: (ya.tienda ? 1 : 0) + ya.productos.size,
+    queda_por_opinar: quedaPorOpinar,
+    ...(envio ? { envio } : {}),
+  };
+  return ok(res, respuesta);
+}
+
+const RECURSOS: Record<string, (req: VercelRequest, res: VercelResponse) => Promise<unknown>> = { correr, formulario, enviar, frenar, revisar, pedir };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Todo es de una compra o del panel: que ninguna respuesta quede guardada en un intermediario.

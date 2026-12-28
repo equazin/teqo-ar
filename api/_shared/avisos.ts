@@ -199,7 +199,7 @@ export async function productosDeLaCompra(orderId: number): Promise<Array<{ id: 
 }
 
 /** El token del enlace para opinar sobre una compra: uno por compra, lo genera la base la primera vez. */
-async function tokenParaOpinar(orderId: number): Promise<string> {
+export async function tokenParaOpinar(orderId: number): Promise<string> {
   const supabase = getSupabaseAdmin();
   const { error } = await supabase.from("opiniones_pedidas").upsert({ order_id: orderId }, { onConflict: "order_id", ignoreDuplicates: true });
   if (error) throw new Error(error.message);

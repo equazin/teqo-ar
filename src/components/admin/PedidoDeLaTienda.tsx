@@ -9,6 +9,7 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 import type { MailAlComprador } from "@/lib/api/mailsDelPanel";
 import { ComprobanteDelPedido } from "./ComprobanteDelPedido";
 import { EditarCostosDelPedido } from "./EditarCostosDelPedido";
+import { OpinionDelPedido } from "./OpinionDelPedido";
 
 /**
  * El detalle de una compra de la tienda en el panel, en pesos: qué se vendió y a qué proveedor se le compra, el costo
@@ -338,6 +339,11 @@ export function PedidoDeLaTienda({
         se guardó con el dólar del día de la compra{lineas[0]?.dolar ? ` ($ ${Number(lineas[0].dolar).toLocaleString("es-AR")})` : ""}.
       </p>
       {error && <p className="text-xs text-danger">{error}</p>}
+
+      {/* El enlace para opinar, para mandarlo sin esperar el mail de los 10 días. Aparte del resto: si esto falla, el resumen se sigue viendo. */}
+      <ErrorBoundary key={`opinion-${String(pedido.id)}`} fallback={<></>}>
+        <OpinionDelPedido pedido={pedido} />
+      </ErrorBoundary>
     </div>
   );
 }
