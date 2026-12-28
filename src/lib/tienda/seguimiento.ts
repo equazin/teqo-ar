@@ -1,4 +1,4 @@
-import { textoDeDemora } from "@/lib/tienda/envios";
+import { ACLARACION_DEL_RETIRO, retiroDeLaCompra, textoDeDemora } from "@/lib/tienda/envios";
 import { esFecha, fechaLarga } from "@/lib/tienda/preventa";
 import type { MovimientoDelEnvio, PedidoPublico, TransporteConSeguimiento } from "@/lib/tienda/pedidos";
 
@@ -12,6 +12,9 @@ import type { MovimientoDelEnvio, PedidoPublico, TransporteConSeguimiento } from
  *
  * Entregar no pasa la compra a entregada: si informa la entrega antes de que se marque en el panel, la tarjeta ya la
  * muestra entregada, con lo que dice Entregar.
+ *
+ * Con retiro en el local no hay transporte: los pasos son pago acreditado, en preparación, listo para retirar y
+ * retirado. Se pasa a retirar recién con el aviso de pedido listo.
  */
 
 /** Las fechas se muestran en hora de Argentina, la del comprador y la de los transportes. */
@@ -163,8 +166,59 @@ export function debeConsultarElTransporte(pedido: PedidoPublico, ahora: Date): b
   return !consultado || ahora.getTime() - consultado.getTime() > MINUTOS_ENTRE_CONSULTAS * 60_000;
 }
 
+/** Con punto al final, si no termina ya en un signo de puntuación. */
+const conPunto = (texto: string) => (/[.!?…:;]$/.test(texto) ? texto : `${texto}.`);
+
+/**
+ * El estado de una compra con retiro en el local. El paso "enviado" de la compra es "Listo para retirar" (ahí sale el
+ * aviso de pedido preparado y listo) y "entregado", "Retirado".
+ */
+function seguimientoDelRetiro(pedido: PedidoPublico, ahora: Date): SeguimientoDelEnvio {
+  const retiro = retiroDeLaCompra(pedido.sucursal);
+  const lista: Array<Omit<PasoDelEnvio, "estado">> = [
+    { nombre: "Pago acreditado", fecha: pedido.pagado_en, icono: "pago", detalle: null },
+    { nombre: "En preparación", fecha: pedido.preparando_en ?? null, icono: "caja", detalle: null },
+    { nombre: "Listo para retirar", fecha: pedido.enviado_en ?? null, icono: "sucursal", detalle: retiro?.direccion ?? null },
+    { nombre: "Retirado", fecha: pedido.entregado_en ?? null, icono: "listo", detalle: null },
+  ];
+  const retirado = pedido.estado === "entregado";
+  const actual = pedido.estado === "pagado" ? 0 : pedido.estado === "preparando" ? 1 : retirado ? 3 : 2;
+  const pasos: PasoDelEnvio[] = lista.map((paso, i) => {
+    const estado: EstadoDelPaso = i < actual ? "hecho" : i > actual ? "pendiente" : retirado ? "final" : "actual";
+    return { ...paso, estado, fecha: estado === "pendiente" ? null : paso.fecha, detalle: estado === "actual" ? paso.detalle : null };
+  });
+
+  const preventa = esFecha(pedido.preventa_fecha) ? pedido.preventa_fecha : null;
+  let titulo: string;
+  let detalle: string;
+  if (pedido.estado === "pagado") {
+    titulo = "Recibimos tu pago";
+    detalle = `${preventa ? `Tu compra es una preventa: se prepara desde el ${fechaLarga(preventa)}.` : "Ahora preparamos tu compra."} ${ACLARACION_DEL_RETIRO}`;
+  } else if (pedido.estado === "preparando") {
+    titulo = "Estamos preparando tu compra";
+    detalle = ACLARACION_DEL_RETIRO;
+  } else if (retirado) {
+    titulo = "Retirado";
+    const fecha = fechaValida(pedido.entregado_en);
+    detalle = `${fecha ? `Lo retiraste ${queFecha(fecha, ahora)}. ` : ""}Gracias por comprar en Teqo.`;
+  } else {
+    titulo = "Listo para retirar";
+    const fecha = fechaValida(pedido.enviado_en);
+    detalle = [
+      `Tu compra está preparada y lista${fecha ? ` desde ${queFecha(fecha, ahora)}` : ""}: ya podés pasar a retirarla.`,
+      retiro?.direccion ? `Dónde: ${conPunto(retiro.direccion)}` : "",
+      retiro?.horario ? `Cuándo: ${conPunto(retiro.horario)}` : "",
+      retiro?.indicaciones ? conPunto(retiro.indicaciones) : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  return { titulo, detalle, pasos, movimientos: [], transporte: null, fuente: null, numero: null, enlace: null, consultadoEn: null };
+}
+
 export function armarSeguimiento(pedido: PedidoPublico, ahora: Date = new Date()): SeguimientoDelEnvio | null {
   if (!ESTADOS_CON_SEGUIMIENTO.includes(pedido.estado)) return null;
+  if (pedido.envio_opcion === "local") return seguimientoDelRetiro(pedido, ahora);
 
   const enSucursal = pedido.envio_opcion === "sucursal";
   const seguido = transporteSeguido(pedido);

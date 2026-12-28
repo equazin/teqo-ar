@@ -5,6 +5,15 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { fail, methodNotAllowed, ok } from "../_shared/http.js";
 import { cotizarDropshipping, envioParaCobrar } from "../_shared/newBytesCompras.js";
 import { NB_API_PRODUCCION } from "../_shared/newBytesServidor.js";
+import {
+  CLAVE_DE_RETIRO,
+  ID_DE_RETIRO,
+  leerConfiguracionDeRetiro,
+  retiroCompleto,
+  retiroListo,
+  type ConfiguracionDeRetiro,
+  type DatosDelRetiro,
+} from "../_shared/retiro.js";
 import { getRoleFromRequest } from "../_shared/roles.js";
 import { getSupabaseAdmin, getSupabaseClient } from "../_shared/supabaseServer.js";
 import {
@@ -27,6 +36,7 @@ import { cambiarEstadoDeLaTienda, type PedidoActual } from "./orders.js";
 /**
  * Envíos de la tienda (/api/envios?recurso=...):
  * - cotizar (público): opciones a domicilio y en sucursal para un carrito y un destino.
+ * - retiro (público): si ese carrito se puede retirar en el local y, si se puede, dónde y cuándo.
  * - configuracion, cuentas, avisos, pendientes, crear, etiqueta (panel, solo administradores).
  * - aviso (Zipnova): cambio de estado de un envío; se confirma consultando el envío antes de tocar el pedido.
  *
@@ -117,7 +127,8 @@ export interface DatosParaZipnova {
   precio_zipnova: number;
 }
 
-export type FormaDeEntrega = "domicilio" | "sucursal";
+/** "local" es el retiro en el local de Teqo (api/_shared/retiro.ts): no sale de una cotización. */
+export type FormaDeEntrega = "domicilio" | "sucursal" | "local";
 
 /** Lo que New Bytes cotizó para lo suyo al armar una opción: con qué transporte y a cuánto. Uso interno. */
 export interface EnvioDeNewBytes {
@@ -144,6 +155,8 @@ export interface OpcionDeEnvio {
   entrega_estimada: string | null;
   transporte: string | null;
   sucursales?: Array<{ id: number; nombre: string; direccion: string; horario: string | null }>;
+  /** Solo en el retiro en el local: dónde y cuándo se retira. */
+  retiro?: DatosDelRetiro;
   zipnova: DatosParaZipnova | null;
   /** Lo que le cuesta el envío a Teqo (con IVA), aunque al cliente le salga gratis; nulo si no se sabe. Uso interno. */
   costo: number | null;
@@ -193,11 +206,11 @@ const recargoValido = (v: unknown): number => Math.min(Math.max(numero(v), 0), 3
 
 async function leerConfiguracion(
   supabase: Supabase,
-): Promise<{ zipnova: ConfiguracionDeZipnova; gratisDesde: number | null; redondeo: number; newBytes: ConfiguracionDeNewBytes }> {
+): Promise<{ zipnova: ConfiguracionDeZipnova; gratisDesde: number | null; redondeo: number; newBytes: ConfiguracionDeNewBytes; retiro: ConfiguracionDeRetiro }> {
   const { data } = await supabase
     .from("tienda_configuracion")
     .select("clave, valor")
-    .in("clave", ["zipnova", "envio_gratis_desde", "redondeo_pesos", CLAVE_DE_NEW_BYTES]);
+    .in("clave", ["zipnova", "envio_gratis_desde", "redondeo_pesos", CLAVE_DE_NEW_BYTES, CLAVE_DE_RETIRO]);
   const filas = new Map(((data ?? []) as Array<{ clave: string; valor: unknown }>).map((f) => [f.clave, f.valor]));
   const z = (filas.get("zipnova") ?? {}) as Partial<ConfiguracionDeZipnova>;
   const gratis = filas.get("envio_gratis_desde");
@@ -213,6 +226,7 @@ async function leerConfiguracion(
     gratisDesde: gratis === null || gratis === undefined ? null : numero(gratis, 0) || null,
     redondeo: Math.max(numero(filas.get("redondeo_pesos"), 10) || 10, 1),
     newBytes: { recargo_porcentaje: recargoValido((filas.get(CLAVE_DE_NEW_BYTES) as Partial<ConfiguracionDeNewBytes> | null | undefined)?.recargo_porcentaje) },
+    retiro: leerConfiguracionDeRetiro(filas.get(CLAVE_DE_RETIRO)),
   };
 }
 
@@ -493,6 +507,32 @@ async function envioDeLosDirectos(
   return { precio, costo, min, max, newBytes, respaldo };
 }
 
+/**
+ * El retiro en el local para ese carrito, o nulo si no se ofrece: está apagado o sin dirección y horario, o algún
+ * producto sale directo del depósito de un mayorista y no pasa por el local. No tiene costo ni depende del destino,
+ * así que no entra en la cotización: la compra lo pregunta aparte y el servidor lo vuelve a mirar al confirmar.
+ */
+export async function retiroEnElLocal(supabase: Supabase, items: ItemDelEnvio[]): Promise<OpcionDeEnvio | null> {
+  const { retiro } = await leerConfiguracion(supabase);
+  if (!retiroListo(retiro)) return null;
+  const partes = await partesDelEnvio(supabase, items);
+  if (partes.length === 0 || partes.some((p) => p.directo)) return null;
+  const { direccion, horario, indicaciones } = retiro;
+  return {
+    id: ID_DE_RETIRO,
+    forma: "local",
+    precio: 0,
+    gratis: true,
+    demora_dias_min: null,
+    demora_dias_max: null,
+    entrega_estimada: null,
+    transporte: null,
+    retiro: { direccion, horario, indicaciones },
+    zipnova: null,
+    costo: 0,
+  };
+}
+
 /** Las opciones de envío de un carrito a un destino. La usan la cotización pública y el checkout. */
 export async function opcionesDeEnvio(supabase: Supabase, items: ItemDelEnvio[], subtotal: number, destino: DestinoDelEnvio): Promise<OpcionDeEnvio[]> {
   return (await opcionesConMotivo(supabase, items, subtotal, destino)).opciones;
@@ -692,6 +732,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     switch (recurso) {
       case "cotizar":
         return await cotizar(req, res);
+      case "retiro":
+        return await retiro(req, res);
       case "aviso":
         return await aviso(req, res);
       case "configuracion":
@@ -825,6 +867,22 @@ async function cotizar(req: VercelRequest, res: VercelResponse) {
   }
 }
 
+/** Público: la compra lo pregunta al abrirse, antes de pedir la dirección. Ante un error no se ofrece el retiro. */
+async function retiro(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== "POST") return methodNotAllowed(res, ["POST"]);
+  const ip = String(req.headers["x-forwarded-for"] ?? req.socket?.remoteAddress ?? "").split(",")[0].trim();
+  if (excedeLaTasa(`retiro|${ip}`, 30)) return fail(res, "Demasiadas consultas seguidas. Esperá un minuto.", 429);
+  const items = leerItems(((req.body ?? {}) as Record<string, unknown>).items);
+  if (!items) return fail(res, "Revisá los productos del carrito.", 400);
+  try {
+    const opcion = await retiroEnElLocal(getSupabaseAdmin(), items);
+    return ok(res, { retiro: opcion?.retiro ?? null });
+  } catch (e: unknown) {
+    console.error("[envios:retiro]", mensaje(e));
+    return ok(res, { retiro: null });
+  }
+}
+
 async function configuracion(req: VercelRequest, res: VercelResponse) {
   const supabase = getSupabaseAdmin();
   if (req.method === "PUT" || req.method === "PATCH") {
@@ -846,6 +904,13 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
     if (cuerpo.new_bytes && typeof cuerpo.new_bytes === "object") {
       const valor: ConfiguracionDeNewBytes = { recargo_porcentaje: recargoValido((cuerpo.new_bytes as Record<string, unknown>).recargo_porcentaje) };
       const { error } = await supabase.from("tienda_configuracion").upsert({ clave: CLAVE_DE_NEW_BYTES, valor });
+      if (error) return fail(res, error.message, 500);
+    }
+    if (cuerpo.retiro && typeof cuerpo.retiro === "object") {
+      const valor = leerConfiguracionDeRetiro(cuerpo.retiro);
+      // La dirección y el horario los carga el panel: sin ellos no se le puede ofrecer el retiro a nadie.
+      if (valor.activo && !retiroCompleto(valor)) return fail(res, "Para activar el retiro en el local cargá la dirección y el horario.", 400);
+      const { error } = await supabase.from("tienda_configuracion").upsert({ clave: CLAVE_DE_RETIRO, valor });
       if (error) return fail(res, error.message, 500);
     }
     if (Array.isArray(cuerpo.medidas)) {
@@ -870,7 +935,7 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
   } else if (req.method !== "GET") {
     return methodNotAllowed(res, ["GET", "PUT"]);
   }
-  const [{ zipnova, newBytes }, medidas, categorias] = await Promise.all([
+  const [{ zipnova, newBytes, retiro: retiroEnLocal }, medidas, categorias] = await Promise.all([
     leerConfiguracion(supabase),
     supabase.from("envio_medidas").select("categoria_id, alto_cm, ancho_cm, largo_cm"),
     supabase.from("categories").select("id, name, slug, parent_id").order("name"),
@@ -878,6 +943,7 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
   return ok(res, {
     zipnova,
     new_bytes: newBytes,
+    retiro: retiroEnLocal,
     credenciales: hayCredencialesDeZipnova(),
     medidas: medidas.data ?? [],
     categorias: categorias.data ?? [],

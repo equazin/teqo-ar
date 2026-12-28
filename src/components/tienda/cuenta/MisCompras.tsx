@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { resolveProductImageUrl } from "@/lib/productImage";
 import { enlaceDeFactura, misCompras, type CompraDeLaCuenta } from "@/lib/tienda/cuenta";
 import { formatearPesos } from "@/lib/tienda/dinero";
-import { etiquetaDeEstado } from "@/lib/tienda/pedidos";
+import { etiquetaDeEstado, obtenerPedido } from "@/lib/tienda/pedidos";
 
 const formatoFecha = new Intl.DateTimeFormat("es-AR", { dateStyle: "long" });
 
@@ -25,6 +25,27 @@ export function MisCompras() {
       .then(setCompras)
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "No pudimos cargar tus compras."));
   }, []);
+
+  // La lista de la cuenta no trae la forma de entrega. Una compra que figura enviada y no tiene número de seguimiento
+  // puede ser con retiro en el local: se consulta la compra, que sí la trae, para decir "Listo para retirar".
+  const [formas, setFormas] = useState<Record<number, string>>({});
+  useEffect(() => {
+    const porMirar = (compras ?? []).filter((c) => !c.envio_opcion && !c.seguimiento && c.estado === "enviado").slice(0, 5);
+    if (porMirar.length === 0) return;
+    let cancelado = false;
+    void Promise.all(
+      porMirar.map((c) =>
+        obtenerPedido(c.id, c.token)
+          .then((pedido) => [c.id, pedido?.envio_opcion ?? ""] as const)
+          .catch(() => [c.id, ""] as const),
+      ),
+    ).then((pares) => {
+      if (!cancelado) setFormas(Object.fromEntries(pares.filter(([, forma]) => forma)));
+    });
+    return () => {
+      cancelado = true;
+    };
+  }, [compras]);
 
   if (error) return <p className="rounded-xl bg-error-fondo p-3 text-sm text-danger">{error}</p>;
   if (!compras) return <p className="text-sm text-muted-foreground">Cargando tus compras</p>;
@@ -53,7 +74,7 @@ export function MisCompras() {
             <div className="min-w-[200px] flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-bold">Compra {compra.numero}</span>
-                <Badge variant={varianteDe(compra.estado)}>{etiquetaDeEstado(compra.estado)}</Badge>
+                <Badge variant={varianteDe(compra.estado)}>{etiquetaDeEstado(compra.estado, compra.envio_opcion ?? formas[compra.id])}</Badge>
               </div>
               <p className="text-sm">
                 {primero ? `${primero.cantidad} × ${primero.nombre}` : ""}

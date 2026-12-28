@@ -143,13 +143,21 @@ export function PedidoDeLaTienda({ pedido }: { pedido: PedidoDeLaTiendaFila }) {
   const esMercadoPago = esDeMercadoPago(pedido.payment_method);
   const preventa = esFecha(pedido.preventa_fecha) ? pedido.preventa_fecha : null;
   const preventaAtrasada = preventa !== null && preventa < hoyEnArgentina() && ["pagado", "preparando"].includes(pedido.status);
+  // Con retiro en el local, el detalle trae en "sucursal" dónde y cuándo se retira, un dato por renglón.
+  const retira = pedido.envio_detalle?.opcion === "local";
+  const dondeRetira = retira
+    ? (pedido.envio_detalle?.sucursal ?? "")
+        .split("\n")
+        .map((renglon) => renglon.trim())
+        .filter(Boolean)
+    : [];
 
   return (
     <div className="mb-5 space-y-4 text-sm">
       {preventa && (
         <p className="rounded-xl border border-border bg-secondary/40 p-3 text-xs text-muted-foreground">
-          <span className="font-semibold text-foreground">Compra en preventa.</span> Se despacha completa desde el {fechaLarga(preventa)}: es la fecha que aceptó quien compró.
-          {preventaAtrasada && <span className="font-semibold text-danger"> Esa fecha ya pasó y la compra sigue sin despachar.</span>}
+          <span className="font-semibold text-foreground">Compra en preventa.</span> {retira ? "Se prepara" : "Se despacha"} completa desde el {fechaLarga(preventa)}: es la fecha que aceptó quien compró.
+          {preventaAtrasada && <span className="font-semibold text-danger"> Esa fecha ya pasó y la compra sigue sin {retira ? "estar lista para retirar" : "despachar"}.</span>}
         </p>
       )}
       <div className="grid gap-3 rounded-xl border border-border bg-secondary/40 p-3 text-xs sm:grid-cols-2">
@@ -160,15 +168,24 @@ export function PedidoDeLaTienda({ pedido }: { pedido: PedidoDeLaTiendaFila }) {
           {pedido.comprador_documento && <p className="text-muted-foreground">DNI/CUIT {pedido.comprador_documento}</p>}
         </div>
         <div className="space-y-0.5">
-          <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Pago y envío</p>
+          <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{retira ? "Pago y retiro" : "Pago y envío"}</p>
           <p className="font-semibold text-foreground">
             {medio}
             {estadoDelPago ? ` · ${estadoDelPago}` : ""}
             {pago?.cuotas && pago.cuotas > 1 ? ` · ${pago.cuotas} cuotas` : ""}
           </p>
           <p className="text-muted-foreground">
-            {pedido.envio_detalle?.opcion === "sucursal" ? `Retira en sucursal: ${pedido.envio_detalle.sucursal ?? "sin dato"}` : (pedido.shipping_address ?? "Sin dirección")}
+            {retira
+              ? `Retira en el local: ${dondeRetira[0] ?? "sin dato"}`
+              : pedido.envio_detalle?.opcion === "sucursal"
+                ? `Retira en sucursal: ${pedido.envio_detalle.sucursal ?? "sin dato"}`
+                : (pedido.shipping_address ?? "Sin dirección")}
           </p>
+          {dondeRetira.slice(1).map((renglon) => (
+            <p key={renglon} className="text-muted-foreground">
+              {renglon}
+            </p>
+          ))}
           {pedido.envio_detalle?.transporte && <p className="text-muted-foreground">Transporte: {pedido.envio_detalle.transporte}</p>}
         </div>
       </div>

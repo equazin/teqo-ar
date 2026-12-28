@@ -81,6 +81,56 @@ export async function cotizarEnvioADestino(
 
 export const formaDe = (o: Pick<OpcionDeEnvio, "id" | "forma">): FormaDeEntrega => o.forma ?? (o.id === "sucursal" ? "sucursal" : "domicilio");
 
+// ── Retiro en el local ───────────────────────────────────────────────────────
+// Quien compra puede pasar a buscar el pedido por el local de Teqo en vez de recibirlo por un transporte, si el
+// panel lo tiene encendido (Configuración › Envíos). No tiene costo ni depende del destino: no sale de la
+// cotización ni pide dirección. Se pasa a retirar recién cuando llega el aviso de pedido preparado y listo.
+
+/** La opción que se manda al confirmar una compra con retiro en el local. */
+export const ID_DE_RETIRO = "local";
+
+/** Dónde y cuándo se retira. */
+export interface RetiroEnElLocal {
+  direccion: string;
+  horario: string;
+  /** Qué llevar o por dónde entrar. Puede venir vacío. */
+  indicaciones: string;
+}
+
+/** La aclaración que acompaña al retiro mientras el pedido no está listo. */
+export const ACLARACION_DEL_RETIRO = "Pasá a retirar recién cuando te llegue el aviso de que tu pedido está preparado y listo. Te lo mandamos por email.";
+
+/**
+ * Si este carrito se puede retirar en el local y, si se puede, dónde y cuándo. No se ofrece cuando el retiro está
+ * apagado o cuando algún producto sale directo del depósito de un mayorista. Ante un error tampoco: queda el envío.
+ * El servidor lo vuelve a mirar al confirmar la compra.
+ */
+export async function consultarRetiro(items: ItemDeEnvio[]): Promise<RetiroEnElLocal | null> {
+  if (items.length === 0) return null;
+  try {
+    const respuesta = await fetch("/api/envios?recurso=retiro", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+    });
+    const json = (await respuesta.json().catch(() => ({}))) as { data?: { retiro?: Partial<RetiroEnElLocal> | null } };
+    const datos = respuesta.ok ? json.data?.retiro : null;
+    if (!datos || typeof datos.direccion !== "string" || typeof datos.horario !== "string" || !datos.direccion.trim() || !datos.horario.trim()) return null;
+    return { direccion: datos.direccion.trim(), horario: datos.horario.trim(), indicaciones: typeof datos.indicaciones === "string" ? datos.indicaciones.trim() : "" };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Dónde y cuándo se retira una compra con retiro en el local. La compra lo guarda en un texto de un dato por renglón
+ * (dirección, horario, indicaciones). Nulo si no quedó guardado.
+ */
+export function retiroDeLaCompra(texto: string | null | undefined): RetiroEnElLocal | null {
+  const [direccion = "", horario = "", ...resto] = (texto ?? "").split("\n").map((renglon) => renglon.trim());
+  return direccion ? { direccion, horario, indicaciones: resto.filter(Boolean).join(" ") } : null;
+}
+
 /**
  * La fecha que estima el transporte, en palabras ("jueves 17 de diciembre"), o null si no vino o ya pasó. Zipnova la
  * manda como fecha (2026-12-17) o fecha y hora; se toma el día en Argentina.

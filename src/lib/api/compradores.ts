@@ -94,6 +94,8 @@ export function textoDelEnvio(envio: UltimoEnvio | null): string {
   if (!envio) return "";
   const lugar = ubicacionDe(envio);
   const codigo = envio.codigo_postal ? ` (CP ${envio.codigo_postal})` : "";
+  // Con retiro en el local, "sucursal" trae dónde y cuándo se retira, un dato por renglón: alcanza con la dirección.
+  if (envio.opcion === "local") return `Retiro en el local${envio.sucursal ? `: ${envio.sucursal.split("\n")[0]}` : ""}`;
   if (envio.opcion === "sucursal") return [`Retiro en sucursal${envio.sucursal ? `: ${envio.sucursal}` : ""}`, `${lugar}${codigo}`].filter(Boolean).join(", ");
   const direccion = [[envio.calle, envio.numero].filter(Boolean).join(" "), envio.piso].filter(Boolean).join(", ");
   return [`A domicilio${direccion ? `: ${direccion}` : ""}`, `${lugar}${codigo}`].filter(Boolean).join(", ");

@@ -9,6 +9,7 @@ import { cobroEnLinea, codigoDelAviso, codigoDelAvisoValido, medioConfigurado, t
 import { cuotasDeLaPreferencia, esDeMercadoPago, MEDIOS_DE_LA_TIENDA, NOMBRE_DEL_PROVEEDOR, proveedorDelMedio, type ProveedorDePago } from "../_shared/medios.js";
 import { listarCompradores } from "./compradores.js";
 import { crearPedido, editarPedido } from "./checkout.js";
+import { ID_DE_RETIRO } from "../_shared/retiro.js";
 import { pedidoDelPanelSchema } from "../_shared/schemas.js";
 import { waitUntil } from "@vercel/functions";
 import {
@@ -305,7 +306,7 @@ async function pedidoParaEditar(req: VercelRequest, res: VercelResponse) {
     medio_pago: p.payment_method,
     comprador: { nombre: p.comprador_nombre, email: p.comprador_email, telefono: p.comprador_telefono, documento: p.comprador_documento },
     direccion: p.direccion_envio,
-    envio: { costo: Number(p.shipping_cost ?? 0), transporte: envioDetalle.transporte ?? null, cotizado: Boolean(envioDetalle.zipnova) },
+    envio: { costo: Number(p.shipping_cost ?? 0), transporte: envioDetalle.transporte ?? null, cotizado: Boolean(envioDetalle.zipnova), retiro: envioDetalle.opcion === ID_DE_RETIRO },
     descuento: Number(p.discount_amount ?? 0),
     con_cupon: Boolean(p.coupon_id),
     notas: p.notes,
@@ -412,6 +413,8 @@ async function comprobante(req: VercelRequest, res: VercelResponse) {
       costo: Number(p.shipping_cost ?? 0),
       transporte: (detalle.transporte as string | null | undefined) ?? null,
       sucursal: (detalle.sucursal as string | null | undefined) ?? null,
+      // "local": retiro en el local. Ahí "sucursal" trae dónde y cuándo se retira, un dato por renglón.
+      opcion: (detalle.opcion as string | null | undefined) ?? null,
     },
     lineas: ((lineas ?? []) as Array<{ name: string; quantity: number; precio_final: number | null }>).map((l) => ({
       nombre: l.name,
@@ -1116,8 +1119,11 @@ function impedimentos(pedido: PedidoParaNewBytes, lineas: LineaParaNewBytes[]): 
   const sinCodigo = lineas.filter((l) => !/^\d+$/.test(l.id_del_mayorista ?? ""));
   if (sinCodigo.length) motivos.push(`Falta el código de New Bytes de: ${sinCodigo.map((l) => l.nombre).join(", ")}.`);
   if (pedido.direccion_envio?.opcion === "sucursal") motivos.push("El comprador eligió retirar en una sucursal del transporte: New Bytes envía a domicilio. Cargalo a mano.");
+  // Con retiro en el local no hay domicilio de entrega: no se piden los datos que faltan, se avisa por qué no va.
+  const retira = pedido.direccion_envio?.opcion === ID_DE_RETIRO;
+  if (retira) motivos.push("El comprador retira en el local: New Bytes envía al domicilio de quien compra. Cargalo a mano.");
   const direccion = direccionParaNewBytes(pedido.direccion_envio, pedido.comprador_telefono);
-  if ("faltan" in direccion) motivos.push(`Faltan datos del envío: ${direccion.faltan.join(", ")}.`);
+  if (!retira && "faltan" in direccion) motivos.push(`Faltan datos del envío: ${direccion.faltan.join(", ")}.`);
   if (!pedido.comprador_nombre?.trim() || !pedido.comprador_email?.trim()) motivos.push("Faltan el nombre o el email del comprador.");
   return motivos;
 }

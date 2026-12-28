@@ -102,6 +102,7 @@ export function costoDeLaLinea(l: LineaDeLaTienda, reales?: CostosReales | null)
 /** El costo del envío que se guardó al vender, sin lo cargado a mano. */
 export function costoDelEnvio(p: Pick<PedidoParaCuentas, "envio_detalle" | "shipping_cost">): { monto: number | null; origen: string } {
   const detalle = p.envio_detalle ?? null;
+  if (detalle?.opcion === "local") return { monto: 0, origen: "retiro en el local" };
   if (typeof detalle?.costo === "number") {
     const origen =
       detalle.zipnova && detalle.new_bytes

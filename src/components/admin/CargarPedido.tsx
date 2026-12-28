@@ -98,6 +98,9 @@ export function CargarPedido({
   const [conCupon, setConCupon] = useState(false);
   const [mantenerEnvio, setMantenerEnvio] = useState(false);
   const [envioPrevio, setEnvioPrevio] = useState<{ costo: number; transporte: string | null } | null>(null);
+  // Retiro en el local: el pedido no lleva dirección ni envío. Al editar, `eraRetiro` dice si ya era con retiro.
+  const [retira, setRetira] = useState(false);
+  const [eraRetiro, setEraRetiro] = useState(false);
 
   useEffect(() => {
     if (!abierto) return;
@@ -123,6 +126,8 @@ export function CargarPedido({
     setConCupon(false);
     setMantenerEnvio(false);
     setEnvioPrevio(null);
+    setRetira(false);
+    setEraRetiro(false);
     if (pedidoId !== undefined) {
       setLeyendo(true);
       leerPedidoParaEditar(pedidoId)
@@ -138,6 +143,8 @@ export function CargarPedido({
           // Arranca con el envío que tenía (precio, transporte y datos para Zipnova); se puede volver a cotizar.
           setMantenerEnvio(true);
           setEnvioPrevio({ costo: p.envio.costo, transporte: p.envio.transporte });
+          setRetira(p.envio.retiro === true);
+          setEraRetiro(p.envio.retiro === true);
           setDescuento(p.descuento > 0 ? String(p.descuento) : "");
           setConCupon(p.con_cupon);
           setNotas(p.notas ?? "");
@@ -201,11 +208,13 @@ export function CargarPedido({
   }, [lineas, servicios, serviciosElegidos, medio, margen]);
 
   const opcion = opciones.find((o) => o.id === opcionId) ?? null;
-  const precioEnvio = mantenerEnvio
-    ? (envioPrevio?.costo ?? 0)
-    : envioAMano
-      ? Math.max(Number(precioEnvioAMano) || 0, 0)
-      : (opcion?.precio ?? null);
+  const precioEnvio = retira
+    ? 0
+    : mantenerEnvio
+      ? (envioPrevio?.costo ?? 0)
+      : envioAMano
+        ? Math.max(Number(precioEnvioAMano) || 0, 0)
+        : (opcion?.precio ?? null);
   const montoDescuento = Math.min(Math.max(Number(descuento) || 0, 0), subtotal);
   const total = precioEnvio === null ? null : subtotal + precioEnvio - montoDescuento;
 
@@ -225,6 +234,12 @@ export function CargarPedido({
     });
     setBusqueda("");
     setEncontrados([]);
+  }
+
+  /** Pasar de envío a retiro (o al revés) deja sin efecto el envío que tenía el pedido; volver a como estaba lo recupera. */
+  function cambiarRetira(valor: boolean) {
+    setRetira(valor);
+    if (editando) setMantenerEnvio(valor === eraRetiro);
   }
 
   async function cotizar() {
@@ -250,13 +265,15 @@ export function CargarPedido({
     lineas.length > 0 &&
     comprador.nombre.trim().length >= 3 &&
     /\S+@\S+\.\S+/.test(comprador.email) &&
-    direccion.calle.trim() !== "" &&
-    direccion.numero.trim() !== "" &&
-    /^\d{4}$/.test(direccion.codigo_postal.trim()) &&
-    direccion.localidad.trim() !== "" &&
-    direccion.provincia !== "" &&
-    (mantenerEnvio || envioAMano || opcion !== null) &&
-    !faltaSucursal &&
+    // Con retiro en el local no hace falta la dirección ni el envío.
+    (retira ||
+      (direccion.calle.trim() !== "" &&
+        direccion.numero.trim() !== "" &&
+        /^\d{4}$/.test(direccion.codigo_postal.trim()) &&
+        direccion.localidad.trim() !== "" &&
+        direccion.provincia !== "" &&
+        (mantenerEnvio || envioAMano || opcion !== null) &&
+        !faltaSucursal)) &&
     !guardando &&
     !leyendo &&
     !cargado &&
@@ -275,22 +292,26 @@ export function CargarPedido({
           telefono: comprador.telefono.trim() || undefined,
           documento: comprador.documento.trim() || undefined,
         },
-        envio: {
-          calle: direccion.calle.trim(),
-          numero: direccion.numero.trim(),
-          piso: direccion.piso.trim() || undefined,
-          codigo_postal: direccion.codigo_postal.trim(),
-          localidad: direccion.localidad.trim(),
-          provincia: direccion.provincia,
-          opcion: envioAMano ? "domicilio" : (opcion?.id ?? "domicilio"),
-          sucursal_id: !envioAMano && sucursalId ? Number(sucursalId) : undefined,
-          precio_visto: !envioAMano && opcion ? opcion.precio : undefined,
-        },
-        envio_a_mano: envioAMano ? Math.max(Number(precioEnvioAMano) || 0, 0) : null,
+        // Con retiro en el local va solo la opción: sin dirección, sin cotización y sin precio a mano.
+        envio: retira
+          ? { opcion: "local" as const, precio_visto: 0 }
+          : {
+              calle: direccion.calle.trim(),
+              numero: direccion.numero.trim(),
+              piso: direccion.piso.trim() || undefined,
+              codigo_postal: direccion.codigo_postal.trim(),
+              localidad: direccion.localidad.trim(),
+              provincia: direccion.provincia,
+              opcion: envioAMano ? "domicilio" : (opcion?.id ?? "domicilio"),
+              sucursal_id: !envioAMano && sucursalId ? Number(sucursalId) : undefined,
+              precio_visto: !envioAMano && opcion ? opcion.precio : undefined,
+            },
+        envio_a_mano: !retira && envioAMano ? Math.max(Number(precioEnvioAMano) || 0, 0) : null,
         medio_pago: medio,
         descuento: montoDescuento > 0 ? montoDescuento : undefined,
         notas: notas.trim() || undefined,
-        mantener_envio: editando ? mantenerEnvio : undefined,
+        // El envío que tenía se mantiene solo si el pedido sigue siendo del mismo tipo (con retiro o con envío).
+        mantener_envio: editando ? mantenerEnvio && retira === eraRetiro : undefined,
       };
       if (pedidoId !== undefined) {
         const resultado = await editarPedido(pedidoId, datos);
@@ -480,91 +501,99 @@ export function CargarPedido({
 
             <section className="space-y-2">
               <p className="font-bold">Envío</p>
-              <div className="grid gap-3 sm:grid-cols-3">
-                {campo("cp-calle", "Calle", direccion.calle, (v) => setDireccion({ ...direccion, calle: v }))}
-                {campo("cp-numero", "Número", direccion.numero, (v) => setDireccion({ ...direccion, numero: v }))}
-                {campo("cp-piso", "Piso y depto. (opcional)", direccion.piso, (v) => setDireccion({ ...direccion, piso: v }))}
-                {campo("cp-cp", "Código postal", direccion.codigo_postal, (v) => setDireccion({ ...direccion, codigo_postal: v }), { inputMode: "numeric", maxLength: 4 })}
-                {campo("cp-localidad", "Localidad", direccion.localidad, (v) => setDireccion({ ...direccion, localidad: v }))}
-                <div className="space-y-1">
-                  <Label htmlFor="cp-provincia">Provincia</Label>
-                  <select
-                    id="cp-provincia"
-                    value={direccion.provincia}
-                    onChange={(e) => setDireccion({ ...direccion, provincia: e.target.value })}
-                    className="h-11 w-full rounded-xl border border-input bg-card px-3 text-sm"
-                  >
-                    <option value="">Elegí</option>
-                    {PROVINCIAS.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {editando && envioPrevio && (
-                <div className="flex items-center gap-2">
-                  <Checkbox id="cp-mantener-envio" checked={mantenerEnvio} onCheckedChange={(v) => setMantenerEnvio(v === true)} />
-                  <Label htmlFor="cp-mantener-envio" className="font-normal">
-                    Mantener el envío que tenía: {envioPrevio.costo > 0 ? formatoPesos.format(envioPrevio.costo) : "sin cargo"}
-                    {envioPrevio.transporte ? ` · ${envioPrevio.transporte}` : ""}. Si cambiás la dirección o los productos, conviene volver a cotizar.
-                  </Label>
-                </div>
-              )}
-              {!mantenerEnvio && (
-              <>
               <div className="flex items-center gap-2">
-                <Checkbox id="cp-envio-a-mano" checked={envioAMano} onCheckedChange={(v) => setEnvioAMano(v === true)} />
-                <Label htmlFor="cp-envio-a-mano" className="font-normal">
-                  Poner el precio del envío a mano (queda a coordinar, sin transporte cotizado)
+                <Checkbox id="cp-retira" checked={retira} onCheckedChange={(v) => cambiarRetira(v === true)} />
+                <Label htmlFor="cp-retira" className="font-normal">
+                  Retira en el local: sin cargo y sin dirección. Tiene que estar activado en Configuración › Envíos.
                 </Label>
               </div>
-              {envioAMano ? (
-                <div className="max-w-xs">{campo("cp-envio-precio", "Precio del envío (0 = sin cargo)", precioEnvioAMano, setPrecioEnvioAMano, { type: "number", min: 0 })}</div>
-              ) : (
-                <div className="space-y-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={cotizar}
-                    disabled={cotizando || lineas.length === 0 || !/^\d{4}$/.test(direccion.codigo_postal.trim()) || !direccion.localidad.trim() || !direccion.provincia}
-                  >
-                    {cotizando ? "Cotizando" : "Cotizar el envío"}
-                  </Button>
-                  {opciones.length > 0 && (
-                    <RadioGroup value={opcionId} onValueChange={(v) => { setOpcionId(v); setSucursalId(""); }}>
-                      {opciones.map((o) => (
-                        <div key={o.id} className="flex items-center gap-2">
-                          <RadioGroupItem value={o.id} id={`cp-envio-${o.id}`} />
-                          <Label htmlFor={`cp-envio-${o.id}`} className="font-normal">
-                            {o.transporte ?? "Envío"} · {formaDe(o) === "sucursal" ? "retiro en sucursal" : "a domicilio"} · {o.gratis ? "sin cargo" : formatoPesos.format(o.precio)}
-                            {o.demora_dias_min !== null ? ` · ${textoDeDemora(o)}` : ""}
-                          </Label>
-                        </div>
-                      ))}
-                    </RadioGroup>
-                  )}
-                  {opcion && formaDe(opcion) === "sucursal" && (
+              <div className={retira ? "hidden" : "space-y-2"}>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {campo("cp-calle", "Calle", direccion.calle, (v) => setDireccion({ ...direccion, calle: v }))}
+                  {campo("cp-numero", "Número", direccion.numero, (v) => setDireccion({ ...direccion, numero: v }))}
+                  {campo("cp-piso", "Piso y depto. (opcional)", direccion.piso, (v) => setDireccion({ ...direccion, piso: v }))}
+                  {campo("cp-cp", "Código postal", direccion.codigo_postal, (v) => setDireccion({ ...direccion, codigo_postal: v }), { inputMode: "numeric", maxLength: 4 })}
+                  {campo("cp-localidad", "Localidad", direccion.localidad, (v) => setDireccion({ ...direccion, localidad: v }))}
+                  <div className="space-y-1">
+                    <Label htmlFor="cp-provincia">Provincia</Label>
                     <select
-                      value={sucursalId}
-                      onChange={(e) => setSucursalId(e.target.value)}
+                      id="cp-provincia"
+                      value={direccion.provincia}
+                      onChange={(e) => setDireccion({ ...direccion, provincia: e.target.value })}
                       className="h-11 w-full rounded-xl border border-input bg-card px-3 text-sm"
-                      aria-label="Sucursal"
                     >
-                      <option value="">Elegí la sucursal</option>
-                      {(opcion.sucursales ?? []).map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.nombre} · {s.direccion}
+                      <option value="">Elegí</option>
+                      {PROVINCIAS.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
                         </option>
                       ))}
                     </select>
-                  )}
+                  </div>
                 </div>
-              )}
-              </>
-              )}
+
+                {editando && envioPrevio && !eraRetiro && (
+                  <div className="flex items-center gap-2">
+                    <Checkbox id="cp-mantener-envio" checked={mantenerEnvio} onCheckedChange={(v) => setMantenerEnvio(v === true)} />
+                    <Label htmlFor="cp-mantener-envio" className="font-normal">
+                      Mantener el envío que tenía: {envioPrevio.costo > 0 ? formatoPesos.format(envioPrevio.costo) : "sin cargo"}
+                      {envioPrevio.transporte ? ` · ${envioPrevio.transporte}` : ""}. Si cambiás la dirección o los productos, conviene volver a cotizar.
+                    </Label>
+                  </div>
+                )}
+                {!mantenerEnvio && (
+                <>
+                <div className="flex items-center gap-2">
+                  <Checkbox id="cp-envio-a-mano" checked={envioAMano} onCheckedChange={(v) => setEnvioAMano(v === true)} />
+                  <Label htmlFor="cp-envio-a-mano" className="font-normal">
+                    Poner el precio del envío a mano (queda a coordinar, sin transporte cotizado)
+                  </Label>
+                </div>
+                {envioAMano ? (
+                  <div className="max-w-xs">{campo("cp-envio-precio", "Precio del envío (0 = sin cargo)", precioEnvioAMano, setPrecioEnvioAMano, { type: "number", min: 0 })}</div>
+                ) : (
+                  <div className="space-y-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={cotizar}
+                      disabled={cotizando || lineas.length === 0 || !/^\d{4}$/.test(direccion.codigo_postal.trim()) || !direccion.localidad.trim() || !direccion.provincia}
+                    >
+                      {cotizando ? "Cotizando" : "Cotizar el envío"}
+                    </Button>
+                    {opciones.length > 0 && (
+                      <RadioGroup value={opcionId} onValueChange={(v) => { setOpcionId(v); setSucursalId(""); }}>
+                        {opciones.map((o) => (
+                          <div key={o.id} className="flex items-center gap-2">
+                            <RadioGroupItem value={o.id} id={`cp-envio-${o.id}`} />
+                            <Label htmlFor={`cp-envio-${o.id}`} className="font-normal">
+                              {o.transporte ?? "Envío"} · {formaDe(o) === "sucursal" ? "retiro en sucursal" : "a domicilio"} · {o.gratis ? "sin cargo" : formatoPesos.format(o.precio)}
+                              {o.demora_dias_min !== null ? ` · ${textoDeDemora(o)}` : ""}
+                            </Label>
+                          </div>
+                        ))}
+                      </RadioGroup>
+                    )}
+                    {opcion && formaDe(opcion) === "sucursal" && (
+                      <select
+                        value={sucursalId}
+                        onChange={(e) => setSucursalId(e.target.value)}
+                        className="h-11 w-full rounded-xl border border-input bg-card px-3 text-sm"
+                        aria-label="Sucursal"
+                      >
+                        <option value="">Elegí la sucursal</option>
+                        {(opcion.sucursales ?? []).map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.nombre} · {s.direccion}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+                </>
+                )}
+              </div>
             </section>
 
             <section className="space-y-2">

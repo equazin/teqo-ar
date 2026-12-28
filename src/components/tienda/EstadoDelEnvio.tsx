@@ -86,7 +86,7 @@ export function EstadoDelEnvio({ pedido, acceso, alActualizar, conArrepentimient
     <section aria-labelledby="estado-del-envio" className="rounded-2xl border border-border bg-card p-4 sm:p-6 md:px-7">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
         <div className="min-w-0 max-w-2xl">
-          <p className="font-display text-xs font-semibold uppercase tracking-[1px] text-muted-foreground">Estado del envío</p>
+          <p className="font-display text-xs font-semibold uppercase tracking-[1px] text-muted-foreground">{pedido.envio_opcion === "local" ? "Estado del retiro" : "Estado del envío"}</p>
           <h2 id="estado-del-envio" className="mt-2 text-[22px] font-bold leading-[28px] tracking-[-0.4px] md:text-[26px] md:leading-[30px]">
             {titulo}
           </h2>

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { esFecha } from "./preventa.js";
+import { ID_DE_RETIRO } from "./retiro.js";
 
 const optionalTrimmedString = (maxLength: number) =>
   z
@@ -318,20 +319,29 @@ export const pedidoDeLaTiendaSchema = z.object({
     // El transporte lo pide para entregar y es el dato de la factura.
     documento: z.string().trim().regex(/^[\d.\- ]{7,15}$/, "tiene que ser un DNI o CUIT"),
   }),
-  envio: z.object({
-    calle: z.string().trim().min(2).max(120),
-    numero: z.string().trim().min(1).max(20),
-    piso: optionalTrimmedString(60),
-    codigo_postal: z.string().trim().regex(/^\d{4}$/, "tiene que tener cuatro números"),
-    localidad: z.string().trim().min(2).max(120),
-    provincia: z.string().trim().min(2).max(60),
-    // La opción de envío elegida: el id que dio la cotización ("domicilio-203", "sucursal-233"...). "domicilio" y
-    // "sucursal" solos (pestañas abiertas antes de que hubiera varias opciones) toman la más barata de esa forma.
-    opcion: z.string().trim().regex(/^[a-z]+(-\d{1,9})?$/, "no es una opción de envío").default("domicilio"),
-    sucursal_id: z.coerce.number().int().positive().optional(),
-    // El precio del envío que vio el comprador: si al confirmar es otro, se le pide que vuelva a elegir.
-    precio_visto: z.coerce.number().min(0).max(100_000_000).optional(),
-  }),
+  envio: z
+    .object({
+      // La dirección hace falta para todo envío (lo exige la revisión de abajo). Con retiro en el local no se pide.
+      calle: z.string().trim().min(2).max(120).optional(),
+      numero: z.string().trim().min(1).max(20).optional(),
+      piso: optionalTrimmedString(60),
+      codigo_postal: z.string().trim().regex(/^\d{4}$/, "tiene que tener cuatro números").optional(),
+      localidad: z.string().trim().min(2).max(120).optional(),
+      provincia: z.string().trim().min(2).max(60).optional(),
+      // La opción de envío elegida: el id que dio la cotización ("domicilio-203", "sucursal-233"...). "domicilio" y
+      // "sucursal" solos (pestañas abiertas antes de que hubiera varias opciones) toman la más barata de esa forma.
+      // "local" es el retiro en el local de Teqo (api/_shared/retiro.ts).
+      opcion: z.string().trim().regex(/^[a-z]+(-\d{1,9})?$/, "no es una opción de envío").default("domicilio"),
+      sucursal_id: z.coerce.number().int().positive().optional(),
+      // El precio del envío que vio el comprador: si al confirmar es otro, se le pide que vuelva a elegir.
+      precio_visto: z.coerce.number().min(0).max(100_000_000).optional(),
+    })
+    .superRefine((envio, contexto) => {
+      if (envio.opcion === ID_DE_RETIRO) return;
+      for (const campo of ["calle", "numero", "codigo_postal", "localidad", "provincia"] as const) {
+        if (!envio[campo]) contexto.addIssue({ code: z.ZodIssueCode.custom, path: [campo], message: "falta ese dato del envío" });
+      }
+    }),
   medio_pago: z.enum(["mercadopago", "mercadopago_cuotas", "transferencia", "mobbex", "openpay"]),
   cupon: optionalTrimmedString(40),
   // El código de un creador (programa de creadores, migración 178): no descuenta nada al comprador. Los códigos

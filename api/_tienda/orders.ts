@@ -6,6 +6,7 @@ import { getSupabaseClient, getSupabaseAdmin } from "../_shared/supabaseServer.j
 import { notifyOrderStatusChange } from "../_shared/notifications.js";
 import { avisarAlComprador, avisarDespues, type ResultadoDelAviso, type TipoDeAviso } from "../_shared/avisos.js";
 import { datosDelEnvioCargadoAMano } from "../_shared/andreani.js";
+import { CLAVE_DE_RETIRO, detalleConRetiroAlDia, retiroDelPedido, textoDeDondeSeRetira } from "../_shared/retiro.js";
 import type { ApiRole } from "../_shared/roles.js";
 
 /**
@@ -14,6 +15,8 @@ import type { ApiRole } from "../_shared/roles.js";
  * "pagado" nunca se pone desde acá: solo lo ponen el aviso firmado de Mercado Pago y la confirmación
  * manual de una transferencia (api/pagos.ts). Al enviar se descuenta el stock; al cancelar se libera.
  * De pagado se puede pasar directo a enviado: lo que despacha el mayorista no se prepara acá.
+ * Con retiro en el local (api/_shared/retiro.ts) los mismos pasos quieren decir otra cosa: "enviado" es lista para
+ * retirar (ahí sale el aviso de pedido preparado y listo) y "entregado", retirada.
  * Los pedidos mayoristas heredados conservan el flujo de Bartez.
  */
 
@@ -128,6 +131,23 @@ function fechaYaPasada(valor: unknown): string | null {
   return Number.isNaN(tiempo) || tiempo > Date.now() + 60_000 ? null : fecha.toISOString();
 }
 
+/**
+ * El detalle de una compra con retiro en el local, con la dirección y el horario que el panel tiene cargados hoy.
+ * Nulo si la compra no es con retiro o no hay nada que actualizar. Nunca tira: el paso sigue con lo guardado.
+ */
+async function detalleDelRetiroAlDia(admin: ReturnType<typeof getSupabaseAdmin>, orderId: number): Promise<Record<string, unknown> | null> {
+  try {
+    const { data: pedido } = await admin.from("orders").select("envio_detalle").eq("id", orderId).maybeSingle();
+    const detalle = (pedido as { envio_detalle?: unknown } | null)?.envio_detalle;
+    if (!retiroDelPedido(detalle)) return null;
+    const { data: configuracion } = await admin.from("tienda_configuracion").select("valor").eq("clave", CLAVE_DE_RETIRO).maybeSingle();
+    return detalleConRetiroAlDia(detalle, (configuracion as { valor?: unknown } | null)?.valor);
+  } catch (e: unknown) {
+    console.error("[orders] No se pudo actualizar el retiro de la compra:", orderId, e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
 export interface PedidoActual {
   id: number;
   client_id: string | null;
@@ -190,6 +210,14 @@ export async function cambiarEstadoDeLaTienda(
     if (nuevo === "enviado") {
       patch.enviado_en = ahora;
       patch.shipped_at = ahora;
+      // Con retiro en el local este paso es "lista para retirar": la compra queda con la dirección y el horario de
+      // hoy, que son los que van en el aviso de pedido listo y en la página de la compra.
+      const conRetiroAlDia = await detalleDelRetiroAlDia(admin, pedido.id);
+      const retiroAlDia = retiroDelPedido(conRetiroAlDia);
+      if (conRetiroAlDia && retiroAlDia) {
+        patch.envio_detalle = conRetiroAlDia;
+        patch.shipping_address = textoDeDondeSeRetira(retiroAlDia);
+      }
     }
     // El seguimiento de Andreani pasa la fecha en que el transporte la entregó; desde el panel es ahora.
     if (nuevo === "entregado") patch.entregado_en = fechaYaPasada(resto.entregado_en) ?? ahora;

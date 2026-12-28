@@ -4,6 +4,7 @@ import { createMailerTransport, getDefaultFromEmail, registroDelEnvio, sanitizeH
 import {
   compraVencidaHTML,
   faltaPagarHTML,
+  listaParaRetirarHTML,
   opinionOcultaHTML,
   opinionRespondidaHTML,
   pagoAcreditadoHTML,
@@ -15,6 +16,7 @@ import {
   seguimientoCargadoHTML,
 } from "./plantillas.js";
 import { esFecha, hoyEnArgentina } from "./preventa.js";
+import { retiroDelPedido } from "./retiro.js";
 import { getSupabaseAdmin } from "./supabaseServer.js";
 import { esCobroEnLinea, NOMBRE_DEL_PROVEEDOR, nombreDelMedio, proveedorDelMedio } from "./medios.js";
 
@@ -117,7 +119,7 @@ interface PedidoParaAvisar {
   pagado_en: string | null;
   shipping_transport: string | null;
   envio_seguimiento_url: string | null;
-  envio_detalle: { opcion?: string; sucursal?: string | null } | null;
+  envio_detalle: { opcion?: string; sucursal?: string | null; retiro?: unknown } | null;
   payment_method: string | null;
   shipping_address: string | null;
   created_at: string;
@@ -139,6 +141,15 @@ const ASUNTOS: Record<TipoDeAviso, string> = {
   opinion: "¿Cómo te fue con tu compra {numero}?",
   opinion_respondida: "Te respondimos tu opinión sobre la compra {numero}",
   opinion_oculta: "Sobre tu opinión de la compra {numero}",
+};
+
+/**
+ * Con retiro en el local, dos pasos se llaman distinto: "enviado" es el aviso de pedido preparado y listo, y
+ * "entregado", que la compra se retiró. El tipo de aviso que se anota es el mismo.
+ */
+const ASUNTOS_CON_RETIRO: Partial<Record<TipoDeAviso, string>> = {
+  enviado: "Tu compra {numero} está lista para retirar",
+  entregado: "Retiraste tu compra {numero}",
 };
 
 export function sitioPublico(): string {
@@ -309,6 +320,8 @@ export async function avisarAlComprador(orderId: number, tipo: TipoDeAviso, extr
     const enlace = `${base}/compra/${pedido.id}?t=${pedido.token_acceso ?? ""}`;
     const nombre = pedido.comprador_nombre ?? "";
     const demora = textoDeDemora(pedido.envio_demora_dias_min, pedido.envio_demora_dias_max);
+    // Con retiro en el local: dónde y cuándo se retira, tal como quedó guardado en el pedido.
+    const retiro = retiroDelPedido(pedido.envio_detalle);
     let html: string;
     switch (tipo) {
       case "pago_acreditado":
@@ -320,6 +333,7 @@ export async function avisarAlComprador(orderId: number, tipo: TipoDeAviso, extr
           demora,
           enlace,
           preventaFecha: esFecha(pedido.preventa_fecha) && pedido.preventa_fecha >= hoyEnArgentina() ? pedido.preventa_fecha : null,
+          retiro,
         });
         break;
       case "seguimiento":
@@ -334,6 +348,10 @@ export async function avisarAlComprador(orderId: number, tipo: TipoDeAviso, extr
         });
         break;
       case "enviado":
+        if (retiro) {
+          html = listaParaRetirarHTML({ numero: pedido.order_number, nombre, retiro, enlace });
+          break;
+        }
         html = pedidoEnviadoHTML({
           numero: pedido.order_number,
           nombre,
@@ -386,6 +404,7 @@ export async function avisarAlComprador(orderId: number, tipo: TipoDeAviso, extr
           email: pedido.comprador_email ?? undefined,
           enlaceCuenta: `${base}/cuenta?cupon=${c ? encodeURIComponent(c.code) : ""}`,
           puntos: sumados > 0 ? { cantidad: sumados, desde: listaDePuntos[0]?.disponible_desde ?? null, enlace: `${base}/cuenta?seccion=puntos` } : null,
+          retirada: retiro !== null,
         });
         break;
       }
@@ -461,7 +480,7 @@ export async function avisarAlComprador(orderId: number, tipo: TipoDeAviso, extr
       const enviado = await transporte.sendMail({
         from: `"Teqo" <${getDefaultFromEmail()}>`,
         to: pedido.comprador_email,
-        subject: sanitizeHeaderText(ASUNTOS[tipo].replace("{numero}", pedido.order_number), "Novedades de tu compra"),
+        subject: sanitizeHeaderText(((retiro && ASUNTOS_CON_RETIRO[tipo]) || ASUNTOS[tipo]).replace("{numero}", pedido.order_number), "Novedades de tu compra"),
         html,
       });
       console.info("[avisos]", tipo, pedido.order_number, registroDelEnvio(enviado));
@@ -495,7 +514,9 @@ async function avisarAlAdmin(pedido: PedidoParaAvisar, base: string): Promise<vo
         `Se acreditó el pago de la compra ${pedido.order_number}: ${pesos} con ${medio}.`,
         "",
         `Comprador: ${pedido.comprador_nombre ?? "sin nombre"} (${pedido.comprador_email ?? "sin email"})`,
-        `Envío: ${pedido.shipping_address ?? "sin dirección"}`,
+        retiroDelPedido(pedido.envio_detalle)
+          ? "Entrega: retira en el local. Cuando esté preparada, marcala como lista para retirar en el panel: ahí le llega el aviso al comprador."
+          : `Envío: ${pedido.shipping_address ?? "sin dirección"}`,
         "",
         `La ves en el panel, en Pedidos: ${base}/admin`,
         "Ahí están el proveedor, los costos y la ganancia de la compra.",

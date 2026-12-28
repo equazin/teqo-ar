@@ -34,6 +34,8 @@ export interface CompraDeLaCuenta {
   factura: boolean;
   seguimiento: string | null;
   seguimiento_url: string | null;
+  /** La forma de entrega ("local" es retiro en el local). La lista de la cuenta todavía no la trae. */
+  envio_opcion?: string | null;
   items: Array<{ nombre: string; cantidad: number; imagen: string | null }>;
 }
 

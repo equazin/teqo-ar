@@ -8,6 +8,7 @@ import { supabase } from "@/lib/supabase";
 import { guardarConfiguracionDePrecios, obtenerEstadoDelDolar } from "@/lib/api/precios";
 import { AndreaniConfiguracion } from "./AndreaniConfiguracion";
 import { EnvioDeMayoristas } from "./EnvioDeMayoristas";
+import { RetiroEnElLocal } from "./RetiroEnElLocal";
 import { ZipnovaConfiguracion } from "./ZipnovaConfiguracion";
 
 interface Tarifa {
@@ -28,8 +29,8 @@ async function listarTarifas(): Promise<Tarifa[]> {
 }
 
 /**
- * Configuración › Envíos: una tarifa nacional por rango de peso, el envío gratis, el peso por defecto, el envío de los mayoristas que
- * despachan directo (New Bytes por cotización, los demás con tarifa plana), Zipnova y el seguimiento de Andreani.
+ * Configuración › Envíos: una tarifa nacional por rango de peso, el envío gratis, el peso por defecto, el retiro en el local, el envío de
+ * los mayoristas que despachan directo (New Bytes por cotización, los demás con tarifa plana), Zipnova y el seguimiento de Andreani.
  */
 export function EnviosTab() {
   const [tarifas, setTarifas] = useState<Tarifa[]>([]);
@@ -193,6 +194,8 @@ export function EnviosTab() {
           </Button>
         </form>
       </SurfaceCard>
+
+      <RetiroEnElLocal />
 
       <EnvioDeMayoristas />
 

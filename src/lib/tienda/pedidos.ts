@@ -43,12 +43,18 @@ export interface DireccionDeEnvio {
   precio_visto?: number;
 }
 
+/** Una compra con retiro en el local: no lleva dirección de quien compra, solo la opción. */
+export interface RetiroDelPedido {
+  opcion: "local";
+  precio_visto?: number;
+}
+
 export interface PedidoNuevo {
   items: Array<{ product_id: number; quantity: number }>;
   /** Servicios sumados (armado, sistema y drivers...), por id. */
   servicios?: string[];
   comprador: DatosDelComprador;
-  envio: DireccionDeEnvio;
+  envio: DireccionDeEnvio | RetiroDelPedido;
   medio_pago: MedioDePago;
   cupon?: string;
   /** El código de un creador (programa de creadores): no descuenta nada. */
@@ -121,7 +127,9 @@ export interface PedidoPublico {
   entregado_en?: string | null;
   /** Lo que se sabe de un envío de Andreani o de Entregar; nulo con los demás transportes. */
   envio?: EnvioConSeguimiento | null;
-  envio_opcion?: "domicilio" | "sucursal";
+  /** "local": retiro en el local de Teqo; la compra no trae dirección de quien compra. */
+  envio_opcion?: "domicilio" | "sucursal" | "local";
+  /** La sucursal del transporte donde retira o, con retiro en el local, dónde y cuándo (un dato por renglón). */
   sucursal?: string | null;
   /** Hay factura en PDF para bajar. */
   factura?: boolean;
@@ -209,4 +217,8 @@ export const ESTADOS: Record<string, string> = {
   vencido: "Vencido",
 };
 
-export const etiquetaDeEstado = (estado: string): string => ESTADOS[estado] ?? estado;
+/** Con retiro en el local, dos pasos se llaman distinto: no hay envío, se avisa que está listo y se retira. */
+const ESTADOS_CON_RETIRO: Record<string, string> = { enviado: "Listo para retirar", entregado: "Retirado" };
+
+export const etiquetaDeEstado = (estado: string, opcion?: string | null): string =>
+  (opcion === "local" ? ESTADOS_CON_RETIRO[estado] : undefined) ?? ESTADOS[estado] ?? estado;

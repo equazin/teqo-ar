@@ -24,7 +24,7 @@ hasta que se toca; lo nuevo se escribe en español.
 - Colores, tipografía, espacios y radios solo desde los tokens (Prisma × Central: rojo #E80B2A, grafito y grises).
   El rojo marca la acción principal y no compite en todo; sobre grafito, el texto funcional va en blanco y el rojo
   solo en titulares grandes. Fuentes servidas desde la propia web.
-- Envíos iguales para todo el país: nada de entrega en el día, moto ni retiro en una ciudad, y la interfaz no
+- Envíos iguales para todo el país: nada de entrega en el día ni moto, y la interfaz no destaca ninguna ciudad. Única excepción, pedida por Nico el 28/12/2026: el retiro en el local. Se activa en Configuración › Envíos con la dirección y el horario cargados (no se inventan), se ofrece solo en el paso de envío de la compra y en lo que sigue de esa compra (página, mails y panel), nunca en el inicio ni en las fichas, y no se ofrece si el carrito lleva productos que despacha directo un mayorista. Quien retira pasa recién cuando le llega el aviso de pedido preparado y listo (api/_shared/retiro.ts). El envío sigue igual para todo el país.
   destaca ninguna ciudad. Única excepción (decisión de Nico del 19/11/2026): no se envía a Tierra del Fuego. El
   bloqueo sale de la clave `envio_sin_cobertura` de la configuración y los textos dicen "a todo el país, salvo
   Tierra del Fuego"; si cambia uno, cambia el otro.

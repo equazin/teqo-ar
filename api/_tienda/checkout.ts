@@ -5,6 +5,7 @@ import { fail, methodNotAllowed, ok } from "../_shared/http.js";
 import { createMailerTransport, getDefaultFromEmail, registroDelEnvio, sanitizeHeaderText } from "../_shared/mailer.js";
 import { compraRecibidaHTML } from "../_shared/plantillas.js";
 import { aceptaLaFecha, esFecha, evaluarLinea, fechaDelPedido, fechaLarga, type PreventaDisponible } from "../_shared/preventa.js";
+import { ID_DE_RETIRO, MENSAJE_SIN_RETIRO, retiroDelPedido, textoDeDondeSeRetira, textoDelRetiro, type DatosDelRetiro } from "../_shared/retiro.js";
 import { pedidoDeLaTiendaSchema, type PedidoDeLaTienda } from "../_shared/schemas.js";
 import { getSupabaseAdmin } from "../_shared/supabaseServer.js";
 import { medioConfigurado } from "../_shared/cobros.js";
@@ -17,6 +18,8 @@ import {
   opcionElegida,
   opcionesDeEnvio,
   provinciaSinCobertura,
+  retiroEnElLocal,
+  type FormaDeEntrega,
   type OpcionDeEnvio,
 } from "./envios.js";
 
@@ -32,8 +35,11 @@ import {
  * La tienda recibe la fecha, se la muestra y le pide que confirme.
  */
 export class PreventaSinAceptar extends Error {
-  constructor(readonly fecha: string) {
-    super(`Este pedido tiene productos en preventa: se despacha desde el ${fechaLarga(fecha)}. Confirmá esa fecha para seguir.`);
+  constructor(
+    readonly fecha: string,
+    retira = false,
+  ) {
+    super(`Este pedido tiene productos en preventa: se ${retira ? "prepara" : "despacha"} desde el ${fechaLarga(fecha)}. Confirmá esa fecha para seguir.`);
     this.name = "PreventaSinAceptar";
   }
 }
@@ -331,7 +337,9 @@ function origenPermitido(req: VercelRequest, res: VercelResponse): boolean {
   return true;
 }
 
-function direccionDelPedido(envio: PedidoDeLaTienda["envio"], forma: "domicilio" | "sucursal"): Omit<PedidoDeLaTienda["envio"], "precio_visto"> {
+function direccionDelPedido(envio: PedidoDeLaTienda["envio"], forma: FormaDeEntrega): Omit<PedidoDeLaTienda["envio"], "precio_visto"> {
+  // Con retiro en el local no se guarda ninguna dirección de quien compra: solo la forma.
+  if (forma === ID_DE_RETIRO) return { opcion: ID_DE_RETIRO };
   const { precio_visto: _visto, ...direccion } = envio;
   return { ...direccion, opcion: forma };
 }
@@ -403,7 +411,7 @@ interface PedidoCalculado {
   lineasDelEmail: Array<{ nombre: string; cantidad: number; precioFinal: number }>;
   subtotal: number;
   envio: OpcionDeEnvio;
-  forma: "domicilio" | "sucursal";
+  forma: FormaDeEntrega;
   sucursal: { id: number; nombre: string; direccion: string } | undefined;
   costoEnvio: number;
   descuento: number;
@@ -545,7 +553,7 @@ async function calcularPedido(
   // En la tienda, una preventa se confirma solo con la fecha de despacho a la vista: se mira acá, antes de cotizar
   // el envío. Quien carga el pedido desde el panel ve la fecha en el resultado.
   const preventaFecha = fechaDelPedido(fechasDePreventa);
-  if (!panel && preventaFecha && !aceptaLaFecha(pedido.preventa_aceptada, preventaFecha)) throw new PreventaSinAceptar(preventaFecha);
+  if (!panel && preventaFecha && !aceptaLaFecha(pedido.preventa_aceptada, preventaFecha)) throw new PreventaSinAceptar(preventaFecha, pedido.envio.opcion === ID_DE_RETIRO);
 
   // Servicios (armado, sistema y drivers...): precio final con IVA por medio de pago, cargado en el panel.
   // No reservan stock ni suman peso; en la tienda, los "solo con PC" piden una PC completa en el mismo pedido. Desde el
@@ -597,13 +605,21 @@ async function calcularPedido(
   // El precio del envío nunca sale del navegador: lo cotiza el servidor (envioCotizado) o lo pone un administrador
   // desde el panel (envioAMano).
   const itemsDeEnvio = [...cantidades].map(([productoId, cantidad]) => ({ product_id: productoId, cantidad }));
-  const destinoDelEnvio = { codigo_postal: pedido.envio.codigo_postal, localidad: pedido.envio.localidad, provincia: pedido.envio.provincia };
-  // Se mira antes de usar una cotización guardada: una de antes de cerrar ese destino no habilita la compra.
-  const sinCobertura = provinciaSinCobertura(await destinosSinCobertura(supabase), destinoDelEnvio);
-  if (sinCobertura) throw new Error(mensajeSinCobertura(sinCobertura));
-  const envio =
-    panel?.envioPrevio ??
-    (panel?.envioAMano != null ? envioAMano(panel.envioAMano) : await envioCotizado(supabase, pedido, itemsDeEnvio, subtotal, destinoDelEnvio));
+  // Con retiro en el local no hay destino ni cotización: el servidor vuelve a mirar que el retiro siga encendido y
+  // que ese carrito se pueda retirar. Al editar manteniendo el envío vale el retiro que ya tenía el pedido.
+  const retira = panel?.envioPrevio ? formaDe(panel.envioPrevio) === ID_DE_RETIRO : pedido.envio.opcion === ID_DE_RETIRO;
+  let envio: OpcionDeEnvio;
+  if (retira) {
+    envio = panel?.envioPrevio ?? (await envioConRetiro(supabase, pedido, itemsDeEnvio));
+  } else {
+    const destinoDelEnvio = destinoDe(pedido.envio);
+    // Se mira antes de usar una cotización guardada: una de antes de cerrar ese destino no habilita la compra.
+    const sinCobertura = provinciaSinCobertura(await destinosSinCobertura(supabase), destinoDelEnvio);
+    if (sinCobertura) throw new Error(mensajeSinCobertura(sinCobertura));
+    envio =
+      panel?.envioPrevio ??
+      (panel?.envioAMano != null ? envioAMano(panel.envioAMano) : await envioCotizado(supabase, pedido, itemsDeEnvio, subtotal, destinoDelEnvio));
+  }
   const forma = formaDe(envio);
   const sucursal = forma === "sucursal" ? envio.sucursales?.find((s) => s.id === pedido.envio.sucursal_id) : undefined;
   if (forma === "sucursal" && !sucursal) throw new Error("Elegí la sucursal del envío donde vas a retirar.");
@@ -655,12 +671,15 @@ async function calcularPedido(
 /** Lo que se eligió y lo que hace falta para crear el envío en Zipnova desde el panel. */
 function detalleDelEnvio(calculado: PedidoCalculado): Record<string, unknown> {
   const { envio, forma, sucursal } = calculado;
+  const retiro: DatosDelRetiro | null = forma === ID_DE_RETIRO ? (envio.retiro ?? null) : null;
   return {
     envio_detalle: {
-      // "domicilio" o "sucursal": lo leen el panel, los mails y la creación del envío en Zipnova.
+      // "domicilio", "sucursal" o "local": lo leen el panel, los mails y la creación del envío en Zipnova.
       opcion: forma,
       sucursal_id: sucursal?.id ?? null,
-      sucursal: sucursal ? `${sucursal.nombre} · ${sucursal.direccion}` : null,
+      // Con retiro en el local, dónde y cuándo se retira: es lo que muestra la página de la compra.
+      sucursal: sucursal ? `${sucursal.nombre} · ${sucursal.direccion}` : retiro ? textoDelRetiro(retiro) : null,
+      ...(retiro ? { retiro } : {}),
       transporte: envio.transporte,
       entrega_estimada: envio.entrega_estimada,
       zipnova: envio.zipnova,
@@ -671,6 +690,8 @@ function detalleDelEnvio(calculado: PedidoCalculado): Record<string, unknown> {
       cotizado_en: new Date().toISOString(),
     },
     shipping_transport: envio.transporte,
+    // La base arma este texto con la dirección de quien compra: con retiro no hay, y va dónde se retira.
+    ...(retiro ? { shipping_address: textoDeDondeSeRetira(retiro) } : {}),
   };
 }
 
@@ -695,7 +716,7 @@ export async function crearPedido(
     ...(panel ? {} : { p_preventa_aceptada: pedido.preventa_aceptada ?? null }),
     p_items: items,
     p_comprador: pedido.comprador,
-    // La dirección guarda la forma ("domicilio" o "sucursal"), como envio_detalle; el precio visto no se guarda.
+    // La dirección guarda la forma ("domicilio", "sucursal" o "local"), como envio_detalle; el precio visto no se guarda.
     p_direccion: direccionDelPedido(pedido.envio, forma),
     p_medio_pago: pedido.medio_pago,
     p_subtotal: subtotal,
@@ -741,7 +762,9 @@ export async function crearPedido(
 
   // El mail no se espera acá: quien llama lo deja corriendo después de responder. avisarAlComprador nunca tira.
   const aviso = Promise.all([
-    panel && !panel.avisarAlComprador ? Promise.resolve() : avisarAlComprador(pedido, resultado, { lineasDelEmail, subtotal, envio: costoEnvio, descuento, total }),
+    panel && !panel.avisarAlComprador
+      ? Promise.resolve()
+      : avisarAlComprador(pedido, resultado, { lineasDelEmail, subtotal, envio: costoEnvio, descuento, total, retiro: forma === ID_DE_RETIRO ? (envio.retiro ?? null) : null }),
     olvidarCarritoDe(supabase, pedido.comprador.email),
   ]).then(() => undefined);
   return { resultado, aviso, faltantes: calculado.faltantes };
@@ -792,7 +815,8 @@ export async function editarPedido(
   let pedidoFinal = pedido;
   if (mantenerEnvio) {
     const detalle = fila.envio_detalle ?? {};
-    const forma = detalle.opcion === "sucursal" ? "sucursal" : "domicilio";
+    const retiroPrevio = retiroDelPedido(detalle);
+    const forma: FormaDeEntrega = retiroPrevio ? ID_DE_RETIRO : detalle.opcion === "sucursal" ? "sucursal" : "domicilio";
     const sucursalId = Number(detalle.sucursal_id) || undefined;
     const precio = Number(fila.shipping_cost ?? 0);
     const previo: OpcionDeEnvio = {
@@ -805,6 +829,7 @@ export async function editarPedido(
       entrega_estimada: (detalle.entrega_estimada as string | null | undefined) ?? null,
       transporte: (detalle.transporte as string | null | undefined) ?? null,
       sucursales: sucursalId ? [{ id: sucursalId, nombre: String(detalle.sucursal ?? ""), direccion: "", horario: null }] : undefined,
+      ...(retiroPrevio ? { retiro: retiroPrevio } : {}),
       zipnova: (detalle.zipnova as OpcionDeEnvio["zipnova"] | undefined) ?? null,
       costo: detalle.costo === null || detalle.costo === undefined ? null : Number(detalle.costo),
       ...(detalle.new_bytes ? { new_bytes: detalle.new_bytes as OpcionDeEnvio["new_bytes"] } : {}),
@@ -845,9 +870,33 @@ export async function editarPedido(
   if (!mantenerEnvio) {
     const { error: errorDetalle } = await supabase.from("orders").update(detalleDelEnvio(calculado)).eq("id", orderId);
     if (errorDetalle) console.error("[checkout] No se pudo guardar el detalle del envío del pedido editado:", errorDetalle.message);
+  } else if (calculado.forma === ID_DE_RETIRO && calculado.envio.retiro) {
+    // La edición vuelve a armar el texto de la entrega con la dirección de quien compra: con retiro va dónde se retira.
+    const { error: errorTexto } = await supabase.from("orders").update({ shipping_address: textoDeDondeSeRetira(calculado.envio.retiro) }).eq("id", orderId);
+    if (errorTexto) console.error("[checkout] No se pudo guardar dónde se retira el pedido editado:", errorTexto.message);
   }
   await recalcularElMontoDelCreador(supabase, orderId, calculado);
   return { ...resultado, total: calculado.total, faltantes: calculado.faltantes, preventa_fecha: preventaFecha };
+}
+
+/** El destino de un envío. El esquema del pedido ya pidió los tres datos para todo lo que no es retiro en el local. */
+function destinoDe(envio: PedidoDeLaTienda["envio"]): { codigo_postal: string; localidad: string; provincia: string } {
+  const { codigo_postal, localidad, provincia } = envio;
+  if (!codigo_postal || !localidad || !provincia) throw new Error("Falta el destino del envío: revisá el código postal, la localidad y la provincia.");
+  return { codigo_postal, localidad, provincia };
+}
+
+/** El retiro en el local, si sigue encendido en el panel y ese carrito se puede retirar. No tiene costo ni se cotiza. */
+async function envioConRetiro(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  pedido: PedidoDeLaTienda,
+  itemsDeEnvio: Array<{ product_id: number; cantidad: number }>,
+): Promise<OpcionDeEnvio> {
+  const retiro = await retiroEnElLocal(supabase, itemsDeEnvio);
+  if (!retiro) throw new Error(MENSAJE_SIN_RETIRO);
+  // Nunca se cobra distinto de lo que vio el comprador: el retiro no tiene costo.
+  if (pedido.envio.precio_visto !== undefined && pedido.envio.precio_visto > 0.5) throw new Error(MENSAJE_ENVIO_CAMBIO);
+  return retiro;
 }
 
 /** El envío que eligió el comprador entre los que cotiza el servidor (nunca el precio que manda el navegador). */
@@ -941,7 +990,15 @@ function elegirProveedores(filas: FilaDeProveedor[]): Map<number, { id: string; 
 async function avisarAlComprador(
   pedido: PedidoDeLaTienda,
   creado: { id: number; numero: string; token: string; preventa_fecha: string | null },
-  montos: { lineasDelEmail: Array<{ nombre: string; cantidad: number; precioFinal: number }>; subtotal: number; envio: number; descuento: number; total: number },
+  montos: {
+    lineasDelEmail: Array<{ nombre: string; cantidad: number; precioFinal: number }>;
+    subtotal: number;
+    envio: number;
+    descuento: number;
+    total: number;
+    /** Con retiro en el local: dónde y cuándo se retira. */
+    retiro?: DatosDelRetiro | null;
+  },
 ): Promise<void> {
   try {
     const base = (process.env.VITE_SITE_URL?.trim() || process.env.API_ALLOWED_ORIGIN?.split(",")[0]?.trim() || "").replace(/\/$/, "");
@@ -962,6 +1019,7 @@ async function avisarAlComprador(
         medioPago: pedido.medio_pago,
         enlace,
         preventaFecha: creado.preventa_fecha,
+        retiro: montos.retiro ?? null,
       }),
     });
     console.info("[checkout] Email de compra recibida:", creado.numero, registroDelEnvio(enviado));

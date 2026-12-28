@@ -31,9 +31,19 @@ export interface ConfiguracionDeNewBytes {
   recargo_porcentaje: number;
 }
 
+/** El retiro en el local: si se ofrece en la compra, y dónde y cuándo se retira. */
+export interface ConfiguracionDeRetiro {
+  activo: boolean;
+  direccion: string;
+  horario: string;
+  /** Qué llevar o por dónde entrar. Puede ir vacío. */
+  indicaciones: string;
+}
+
 export interface EstadoDeEnvios {
   zipnova: ConfiguracionDeZipnova;
   new_bytes?: ConfiguracionDeNewBytes;
+  retiro?: ConfiguracionDeRetiro;
   credenciales: boolean;
   medidas: MedidaDeCategoria[];
   categorias: CategoriaDelPanel[];
@@ -81,6 +91,7 @@ export const obtenerEnvios = () => llamar<EstadoDeEnvios>("configuracion");
 export const guardarEnvios = (cambios: {
   zipnova?: ConfiguracionDeZipnova;
   new_bytes?: ConfiguracionDeNewBytes;
+  retiro?: ConfiguracionDeRetiro;
   medidas?: Array<MedidaDeCategoria & { borrar?: boolean }>;
 }) =>
   llamar<EstadoDeEnvios>("configuracion", { method: "PUT", body: cambios });

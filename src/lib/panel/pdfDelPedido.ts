@@ -15,7 +15,8 @@ export interface DatosDelComprobante {
   medio_pago: string | null;
   comprador: { nombre: string | null; email: string | null; telefono: string | null; documento: string | null };
   direccion: Record<string, string | number | null> | null;
-  envio: { costo: number; transporte: string | null; sucursal: string | null };
+  /** `opcion` "local" es retiro en el local: ahí `sucursal` trae dónde y cuándo se retira, un dato por renglón. */
+  envio: { costo: number; transporte: string | null; sucursal: string | null; opcion?: string | null };
   lineas: Array<{ nombre: string; cantidad: number; precio: number }>;
   subtotal: number;
   descuento: number;
@@ -37,6 +38,9 @@ const ESTADO: Record<string, string> = {
   reintegrado: "Reintegrado",
   vencido: "Vencido",
 };
+
+/** Con retiro en el local, dos estados se llaman distinto. */
+const ESTADO_CON_RETIRO: Record<string, string> = { enviado: "Listo para retirar", entregado: "Retirado" };
 
 // Colores de la marca (Prisma × Central), en RGB para jsPDF.
 const GRAFITO: [number, number, number] = [22, 24, 28];
@@ -78,7 +82,8 @@ export function armarPdfDelPedido(d: DatosDelComprobante, logo: string | null): 
   doc.setFontSize(9);
   doc.setTextColor(...GRIS_CLARO);
   doc.text(fecha(d.fecha), ancho - margen, 31, { align: "right" });
-  const estado = ESTADO[d.estado] ?? d.estado;
+  const retira = d.envio.opcion === "local";
+  const estado = (retira ? ESTADO_CON_RETIRO[d.estado] : undefined) ?? ESTADO[d.estado] ?? d.estado;
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8.5);
   const anchoEstado = doc.getTextWidth(estado) + 8;
@@ -93,16 +98,23 @@ export function armarPdfDelPedido(d: DatosDelComprobante, logo: string | null): 
   const dir = d.direccion ?? {};
   const calle = [texto(dir.calle), texto(dir.numero), texto(dir.piso)].filter(Boolean).join(" ");
   const zona = [texto(dir.localidad), texto(dir.provincia)].filter(Boolean).join(", ");
-  const tarjetas: Array<{ titulo: string; lineas: string[] }> = [
+  const tarjetas: Array<{ titulo: string; lineas: string[]; envuelve?: boolean }> = [
     {
       titulo: "PARA",
       lineas: [texto(d.comprador.nombre) || "Sin nombre", texto(d.comprador.email), d.comprador.documento ? `DNI/CUIT ${texto(d.comprador.documento)}` : texto(d.comprador.telefono)].filter(Boolean),
     },
     {
-      titulo: d.envio.sucursal ? "RETIRA EN" : "ENVÍO A",
-      lineas: d.envio.sucursal
-        ? [texto(d.envio.sucursal), zona].filter(Boolean)
-        : [calle, zona, dir.codigo_postal ? `CP ${texto(dir.codigo_postal)}` : ""].filter(Boolean),
+      titulo: retira ? "RETIRA EN EL LOCAL" : d.envio.sucursal ? "RETIRA EN" : "ENVÍO A",
+      // La dirección del local ocupa los renglones que necesite: en este comprobante no se corta.
+      envuelve: retira,
+      lineas: retira
+        ? texto(d.envio.sucursal)
+            .split("\n")
+            .map((renglon) => renglon.trim())
+            .filter(Boolean)
+        : d.envio.sucursal
+          ? [texto(d.envio.sucursal), zona].filter(Boolean)
+          : [calle, zona, dir.codigo_postal ? `CP ${texto(dir.codigo_postal)}` : ""].filter(Boolean),
     },
     {
       titulo: "PAGO",
@@ -125,7 +137,8 @@ export function armarPdfDelPedido(d: DatosDelComprobante, logo: string | null): 
     doc.setFontSize(9);
     doc.setTextColor(...GRAFITO);
     let y = 71.5;
-    t.lineas.slice(0, 3).forEach((linea, j) => {
+    const renglones = t.envuelve ? t.lineas.flatMap((linea) => doc.splitTextToSize(linea, anchoTarjeta - 8) as string[]) : t.lineas;
+    renglones.slice(0, 3).forEach((linea, j) => {
       doc.setFont("helvetica", j === 0 ? "bold" : "normal");
       const corta = doc.splitTextToSize(linea, anchoTarjeta - 8)[0] as string;
       doc.text(corta, x + 4, y);
@@ -174,7 +187,7 @@ export function armarPdfDelPedido(d: DatosDelComprobante, logo: string | null): 
   for (const l of d.lineas) fila(`${l.cantidad} × ${l.nombre}`, pesos(l.precio));
   if (d.descuento > 0) fila("Descuento", `- ${pesos(d.descuento)}`, true);
   const envioTexto = d.envio.costo > 0 ? pesos(d.envio.costo) : d.envio.transporte === "A coordinar" ? "A coordinar" : "Sin cargo";
-  fila(d.envio.transporte && d.envio.transporte !== "A coordinar" ? `Envío (${d.envio.transporte})` : "Envío", envioTexto, true, false);
+  fila(retira ? "Retiro en el local" : d.envio.transporte && d.envio.transporte !== "A coordinar" ? `Envío (${d.envio.transporte})` : "Envío", envioTexto, true, false);
 
   // Abajo: datos para transferir (o el enlace para pagar) y el total.
   const alto = 40;
@@ -217,7 +230,7 @@ export function armarPdfDelPedido(d: DatosDelComprobante, logo: string | null): 
     doc.setFontSize(7.5);
     doc.textWithLink(doc.splitTextToSize(d.enlace, mitad - 10)[0] as string, margen + 5, yIzq, { url: d.enlace });
   } else {
-    doc.text(ESTADO[d.estado] ?? d.estado, margen + 5, yIzq);
+    doc.text(estado, margen + 5, yIzq);
   }
 
   const xDer = margen + mitad + 4;

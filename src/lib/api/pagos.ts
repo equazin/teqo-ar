@@ -172,17 +172,20 @@ export interface PedidoParaCargar {
   items: Array<{ product_id: number; quantity: number }>;
   servicios?: string[];
   comprador: { nombre: string; email: string; telefono?: string; documento?: string };
-  envio: {
-    calle: string;
-    numero: string;
-    piso?: string;
-    codigo_postal: string;
-    localidad: string;
-    provincia: string;
-    opcion: string;
-    sucursal_id?: number;
-    precio_visto?: number;
-  };
+  envio:
+    | {
+        calle: string;
+        numero: string;
+        piso?: string;
+        codigo_postal: string;
+        localidad: string;
+        provincia: string;
+        opcion: string;
+        sucursal_id?: number;
+        precio_visto?: number;
+      }
+    /** Retiro en el local: sin dirección ni cotización. */
+    | { opcion: "local"; precio_visto?: number };
   /** Precio del envío a mano (0 = sin cargo). Sin esto vale la opción cotizada. */
   envio_a_mano?: number | null;
   medio_pago: "mercadopago" | "mercadopago_cuotas" | "transferencia" | "mobbex" | "openpay";
@@ -205,7 +208,8 @@ export interface PedidoParaEditar {
   medio_pago: PedidoParaCargar["medio_pago"];
   comprador: { nombre: string | null; email: string | null; telefono: string | null; documento: string | null };
   direccion: Record<string, string | number | null> | null;
-  envio: { costo: number; transporte: string | null; cotizado: boolean };
+  /** `retiro`: el pedido es con retiro en el local (no tiene dirección de envío). */
+  envio: { costo: number; transporte: string | null; cotizado: boolean; retiro?: boolean };
   descuento: number;
   con_cupon: boolean;
   notas: string | null;

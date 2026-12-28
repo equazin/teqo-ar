@@ -144,6 +144,27 @@ const PASOS_DE_LA_TIENDA: Record<string, PasoDeLaCompra[]> = {
 };
 const NOMBRE_DEL_PASO: Record<PasoDeLaCompra["estado"], string> = { preparando: "en preparación", enviado: "enviada", entregado: "entregada" };
 
+/**
+ * Con retiro en el local (api/_shared/retiro.ts) los mismos pasos se llaman distinto: "enviado" es lista para retirar,
+ * que es cuando le llega al comprador el aviso para pasar a buscarla, y "entregado", retirada.
+ */
+const PASO_LISTA_PARA_RETIRAR: PasoDeLaCompra = {
+  estado: "enviado",
+  texto: "Marcar como lista para retirar",
+  pregunta: "¿Marcar la compra como lista para retirar? Es el aviso para que pasen a buscarla por el local.",
+  avisa: true,
+};
+const PASO_RETIRADA: PasoDeLaCompra = { estado: "entregado", texto: "Marcar como retirada", pregunta: "¿Marcar la compra como retirada?", avisa: true };
+const PASOS_CON_RETIRO: Record<string, PasoDeLaCompra[]> = {
+  pagado: [PASO_PREPARANDO, PASO_LISTA_PARA_RETIRAR],
+  preparando: [PASO_LISTA_PARA_RETIRAR],
+  enviado: [PASO_RETIRADA],
+};
+const NOMBRE_DEL_PASO_CON_RETIRO: Record<PasoDeLaCompra["estado"], string> = { preparando: "en preparación", enviado: "lista para retirar", entregado: "retirada" };
+
+/** La compra es con retiro en el local: no lleva transporte ni número de seguimiento. */
+const esConRetiro = (pedido: unknown): boolean => (pedido as { envio_detalle?: { opcion?: string } | null } | null)?.envio_detalle?.opcion === "local";
+
 /** Las compras de la tienda se guardan en pesos: se muestran en pesos, sin pasar por el dólar del panel. */
 const formatPesosDeLaTienda = (monto: number) =>
   new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 }).format(Number(monto));
@@ -1000,7 +1021,8 @@ const Admin = () => {
 
   // Compra de la tienda todavía sin despachar y con un número de seguimiento escrito: guardar el envío la deja
   // como enviada. El mail que recibe el comprador es el de "en camino", que ya trae el seguimiento.
-  const pasosDeLaCompra = selectedOrder?.origen === "tienda" ? (PASOS_DE_LA_TIENDA[selectedOrder.status] ?? []) : [];
+  const conRetiro = selectedOrder?.origen === "tienda" && esConRetiro(selectedOrder);
+  const pasosDeLaCompra = selectedOrder?.origen === "tienda" ? ((conRetiro ? PASOS_CON_RETIRO : PASOS_DE_LA_TIENDA)[selectedOrder.status] ?? []) : [];
   const seMarcaEnviadaAlGuardar = pasosDeLaCompra.includes(PASO_ENVIADO) && trackingNumber.trim() !== "";
 
   /**
@@ -1011,7 +1033,7 @@ const Admin = () => {
     if (!selectedOrder) return;
     const idDelPedido = selectedOrder.id;
     const envio =
-      estado === "enviado"
+      estado === "enviado" && !conRetiro
         ? {
             ...(shippingProvider ? { shipping_provider: shippingProvider } : {}),
             ...(trackingNumber.trim() ? { tracking_number: trackingNumber.trim() } : {}),
@@ -1020,7 +1042,7 @@ const Admin = () => {
     const guardado = await patchOrder({ id: idDelPedido, status: estado, ...envio, sin_aviso: !notifyByEmail });
     // Con Andreani el servidor guarda el número limpio (si se pegó el link) y el link de seguimiento: vale lo guardado.
     mezclarEnLaCompra(idDelPedido, { status: estado, ...envio, ...camposDelEnvio(guardado) });
-    const nombre = NOMBRE_DEL_PASO[estado];
+    const nombre = (conRetiro ? NOMBRE_DEL_PASO_CON_RETIRO : NOMBRE_DEL_PASO)[estado];
     // El mail del paso sale después de responder: el panel no espera al servidor de correo y avisa cómo terminó.
     const mail = guardado.mail_saliendo;
     toast.success(mail ? `La compra quedó ${nombre}. El mail al comprador está saliendo.` : `La compra quedó ${nombre}.`);
@@ -2784,9 +2806,15 @@ async function handleCreateSeller() {
                 <div className={`mb-5 p-4 rounded-xl border ${dk("bg-[#0d0d0d] border-[#1a1a1a]", "bg-[#f9f9f9] border-[#e5e5e5]")}`}>
                   <div className="flex items-center gap-2 mb-3">
                     <Truck size={14} className="text-[#2D9F6A]" />
-                    <h4 className={`text-xs font-bold uppercase tracking-widest ${dk("text-gray-300", "text-[#171717]")}`}>Logística y Envío</h4>
+                    <h4 className={`text-xs font-bold uppercase tracking-widest ${dk("text-gray-300", "text-[#171717]")}`}>{conRetiro ? "Retiro en el local" : "Logística y Envío"}</h4>
                   </div>
-                  <div className="grid grid-cols-2 gap-3 mb-3">
+                  {conRetiro && (
+                    <p className={`mb-3 px-1 text-xs ${dk("text-gray-400", "text-gray-600")}`}>
+                      Esta compra se retira en el local: no lleva transporte ni número de seguimiento. Cuando esté preparada, marcala como lista para
+                      retirar y al comprador le llega el aviso para pasar a buscarla.
+                    </p>
+                  )}
+                  <div className={`grid grid-cols-2 gap-3 mb-3 ${conRetiro ? "hidden" : ""}`}>
                     <div>
                       <label className="block text-[10px] text-gray-500 uppercase font-bold mb-1 ml-1">Transporte</label>
                       <select 
@@ -2849,7 +2877,7 @@ async function handleCreateSeller() {
                   <button 
                     onClick={handleSaveLogistics}
                     disabled={savingLogistics || cambiandoPaso || consultandoAndreani}
-                    className="w-full bg-[#2D9F6A] hover:bg-[#25835A] disabled:opacity-50 text-white rounded-lg py-2 text-[11px] font-bold uppercase tracking-widest transition shadow-lg shadow-[#2D9F6A]/10"
+                    className={`${conRetiro ? "hidden " : ""}w-full bg-[#2D9F6A] hover:bg-[#25835A] disabled:opacity-50 text-white rounded-lg py-2 text-[11px] font-bold uppercase tracking-widest transition shadow-lg shadow-[#2D9F6A]/10`}
                   >
                     {savingLogistics ? "Guardando..." : seMarcaEnviadaAlGuardar ? "Guardar y marcar como enviada" : "Actualizar Información de Envío"}
                   </button>

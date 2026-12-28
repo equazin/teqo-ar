@@ -120,7 +120,7 @@ function PagarPorTransferencia({ pedido, token }: { pedido: PedidoPublico; token
       )}
       <p className="text-sm text-muted-foreground">
         Poné el número {pedido.numero} como referencia. Cuando se acredite te avisamos por email
-        {esFecha(pedido.preventa_fecha) ? `: es una compra en preventa y se despacha desde el ${fechaLarga(pedido.preventa_fecha)}.` : " y empezamos a preparar el pedido."}
+        {esFecha(pedido.preventa_fecha) ? `: es una compra en preventa y se ${pedido.envio_opcion === "local" ? "prepara" : "despacha"} desde el ${fechaLarga(pedido.preventa_fecha)}.` : " y empezamos a preparar el pedido."}
         {/* La hora termina en "p. m.": sin el punto final propio, para que no queden dos seguidos. */}
         {datos?.vence_en ? ` Tenés tiempo hasta el ${formatoFechaHora.format(new Date(datos.vence_en)).replace(/\.$/, "")}.` : ""}
       </p>

@@ -1,5 +1,6 @@
 import { nombreDelMedio } from "./medios.js";
 import { fechaLarga } from "./preventa.js";
+import { ACLARACION_DEL_RETIRO, type DatosDelRetiro } from "./retiro.js";
 
 /**
  * Emails al comprador de la tienda. En español rioplatense, con voseo, sin signos
@@ -90,9 +91,24 @@ const formatoDelPlazo = new Intl.DateTimeFormat("es-AR", { timeZone: "America/Ar
 const parrafo = (texto: string): string => `<p style="margin:0 0 12px;font-size:16px;line-height:24px;">${texto}</p>`;
 const nota = (texto: string): string => `<p style="margin:16px 0 0;font-size:14px;line-height:22px;color:#676B73;">${texto}</p>`;
 
-/** El recuadro que dice desde cuándo se despacha una compra en preventa. Va en la compra recibida y en el pago acreditado. */
-function avisoDePreventa(fecha: string): string {
-  return `<p style="margin:0 0 12px;padding:12px 16px;font-size:15px;line-height:22px;background:#F4F4F5;border-left:4px solid #17191D;border-radius:8px;"><strong>Compra en preventa.</strong> Se despacha completa desde el ${escapar(fechaLarga(fecha))}, cuando ingresen los productos que todavía no tienen stock.</p>`;
+/**
+ * El recuadro que dice desde cuándo se despacha una compra en preventa (o desde cuándo se prepara, si es con retiro en
+ * el local). Va en la compra recibida y en el pago acreditado.
+ */
+function avisoDePreventa(fecha: string, retira = false): string {
+  return `<p style="margin:0 0 12px;padding:12px 16px;font-size:15px;line-height:22px;background:#F4F4F5;border-left:4px solid #17191D;border-radius:8px;"><strong>Compra en preventa.</strong> ${retira ? "Se prepara" : "Se despacha"} completa desde el ${escapar(fechaLarga(fecha))}, cuando ingresen los productos que todavía no tienen stock.</p>`;
+}
+
+/** Con punto al final, si no termina ya en un signo de puntuación. */
+const conPunto = (texto: string): string => (/[.!?…:;]$/.test(texto) ? texto : `${texto}.`);
+
+/**
+ * El recuadro de una compra con retiro en el local: dónde y cuándo se retira, y que hay que esperar el aviso de que el
+ * pedido está listo. Va en la compra recibida y en el pago acreditado.
+ */
+function avisoDeRetiro(retiro: DatosDelRetiro): string {
+  const donde = [retiro.direccion, retiro.horario].filter(Boolean).join(" · ");
+  return `<p style="margin:0 0 12px;padding:12px 16px;font-size:15px;line-height:22px;background:#F4F4F5;border-left:4px solid #17191D;border-radius:8px;"><strong>Retiro en el local.</strong>${donde ? ` ${escapar(conPunto(donde))}` : ""} ${escapar(ACLARACION_DEL_RETIRO)}</p>`;
 }
 
 export function compraRecibidaHTML(params: {
@@ -107,15 +123,18 @@ export function compraRecibidaHTML(params: {
   enlace: string;
   /** Si la compra lleva productos en preventa: desde qué fecha se despacha ("2027-01-15"). */
   preventaFecha?: string | null;
+  /** Con retiro en el local: dónde y cuándo se retira. */
+  retiro?: DatosDelRetiro | null;
 }): string {
   const medio = nombreDelMedio(params.medioPago);
   const cuerpo = `
     ${parrafo(`${saludo(params.nombre)}, recibimos tu compra <strong>${escapar(params.numero)}</strong>. Queda pendiente de pago por ${escapar(medio)}.`)}
-    ${params.preventaFecha ? avisoDePreventa(params.preventaFecha) : ""}
+    ${params.preventaFecha ? avisoDePreventa(params.preventaFecha, Boolean(params.retiro)) : ""}
+    ${params.retiro ? avisoDeRetiro(params.retiro) : ""}
     ${tablaDeLineas(params.lineas)}
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;">
       <tr><td style="padding:4px 0;color:#676B73;">Subtotal</td><td align="right" style="padding:4px 0;">${pesos(params.subtotal)}</td></tr>
-      <tr><td style="padding:4px 0;color:#676B73;">Envío</td><td align="right" style="padding:4px 0;">${params.envio > 0 ? pesos(params.envio) : "Sin cargo"}</td></tr>
+      <tr><td style="padding:4px 0;color:#676B73;">${params.retiro ? "Retiro en el local" : "Envío"}</td><td align="right" style="padding:4px 0;">${params.envio > 0 ? pesos(params.envio) : "Sin cargo"}</td></tr>
       ${params.descuento > 0 ? `<tr><td style="padding:4px 0;color:#676B73;">Descuento</td><td align="right" style="padding:4px 0;">- ${pesos(params.descuento)}</td></tr>` : ""}
       <tr><td style="padding:8px 0;font-weight:bold;font-size:16px;">Total</td><td align="right" style="padding:8px 0;font-weight:bold;font-size:16px;">${pesos(params.total)}</td></tr>
     </table>
@@ -206,13 +225,23 @@ export function avisoDeLlegadaHTML(params: {
   return base("Ya tiene stock", cuerpo);
 }
 
-export function pagoAcreditadoHTML(params: { numero: string; nombre: string; total: number; demora: string | null; enlace: string; preventaFecha?: string | null }): string {
+export function pagoAcreditadoHTML(params: {
+  numero: string;
+  nombre: string;
+  total: number;
+  demora: string | null;
+  enlace: string;
+  preventaFecha?: string | null;
+  /** Con retiro en el local: dónde y cuándo se retira. No lleva plazo ni número de seguimiento. */
+  retiro?: DatosDelRetiro | null;
+}): string {
   const cuerpo = `
     ${parrafo(`${saludo(params.nombre)}, se acreditó el pago de ${pesos(params.total)} de tu compra <strong>${escapar(params.numero)}</strong>.${params.preventaFecha ? "" : " Ya empezamos a prepararla."}`)}
-    ${params.preventaFecha ? avisoDePreventa(params.preventaFecha) : ""}
-    ${params.demora ? parrafo(escapar(params.demora)) : ""}
+    ${params.preventaFecha ? avisoDePreventa(params.preventaFecha, Boolean(params.retiro)) : ""}
+    ${params.retiro ? avisoDeRetiro(params.retiro) : ""}
+    ${!params.retiro && params.demora ? parrafo(escapar(params.demora)) : ""}
     ${boton(params.enlace, "Ver mi compra")}
-    ${nota("Cuando despachemos el pedido te mandamos el número de seguimiento por este mismo medio.")}`;
+    ${params.retiro ? "" : nota("Cuando despachemos el pedido te mandamos el número de seguimiento por este mismo medio.")}`;
   return base("Pago acreditado", cuerpo);
 }
 
@@ -243,6 +272,22 @@ export function pedidoEnviadoHTML(params: {
     ${params.enlaceSeguimiento ? boton(params.enlaceSeguimiento, "Seguir el envío") : ""}
     ${boton(params.enlace, "Ver mi compra")}`;
   return base("Tu pedido está en camino", cuerpo);
+}
+
+/**
+ * El aviso de pedido preparado y listo de una compra con retiro en el local: recién con este mail se pasa a retirar.
+ * Sale cuando el panel marca la compra como lista para retirar (el paso "enviado" de una compra con retiro).
+ */
+export function listaParaRetirarHTML(params: { numero: string; nombre: string; retiro: DatosDelRetiro; enlace: string }): string {
+  const { direccion, horario, indicaciones } = params.retiro;
+  const cuerpo = `
+    ${parrafo(`${saludo(params.nombre)}, tu compra <strong>${escapar(params.numero)}</strong> está preparada y lista para retirar en el local.`)}
+    ${direccion ? parrafo(`<strong>Dónde:</strong> ${escapar(direccion)}`) : ""}
+    ${horario ? parrafo(`<strong>Cuándo:</strong> ${escapar(horario)}`) : ""}
+    ${indicaciones ? parrafo(escapar(indicaciones)) : ""}
+    ${boton(params.enlace, "Ver mi compra")}
+    ${nota("Si tenés dudas, respondé este email.")}`;
+  return base("Tu pedido está listo para retirar", cuerpo);
 }
 
 /**
@@ -315,6 +360,8 @@ export function pedidoEntregadoHTML(params: {
   enlaceCuenta?: string;
   /** Puntos Teqo que sumó la compra, si el programa está activo. */
   puntos?: { cantidad: number; desde: string | null; enlace: string } | null;
+  /** La compra era con retiro en el local: se retiró, no la llevó un transporte. */
+  retirada?: boolean;
 }): string {
   const puntos = params.puntos
     ? nota(
@@ -324,13 +371,13 @@ export function pedidoEntregadoHTML(params: {
       )
     : "";
   const cuerpo = `
-    ${parrafo(`${saludo(params.nombre)}, tu compra <strong>${escapar(params.numero)}</strong> figura como entregada.`)}
+    ${parrafo(`${saludo(params.nombre)}, tu compra <strong>${escapar(params.numero)}</strong> figura como ${params.retirada ? "retirada" : "entregada"}.`)}
     ${parrafo("Si algo no está bien, respondé este email y lo resolvemos.")}
     ${nota(`Podés arrepentirte de la compra dentro de los 10 días corridos desde hoy, sin dar motivos, con el <a href="${escapar(params.enlaceArrepentimiento)}" style="color:#17191D;">botón de arrepentimiento</a>.`)}
     ${boton(params.enlace, "Ver mi compra")}
     ${puntos}
     ${params.cupon && params.email && params.enlaceCuenta ? bloqueDeCupon(params.cupon, params.email, params.enlaceCuenta) : ""}`;
-  return base("Entregamos tu pedido", cuerpo);
+  return base(params.retirada ? "Retiraste tu pedido" : "Entregamos tu pedido", cuerpo);
 }
 
 export function facturaDisponibleHTML(params: { numero: string; nombre: string; enlace: string; enlaceFactura: string }): string {

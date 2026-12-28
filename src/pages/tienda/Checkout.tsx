@@ -21,8 +21,18 @@ import {
 import { vaciarCarrito } from "@/lib/tienda/carrito";
 import { formatearPesos } from "@/lib/tienda/dinero";
 import { OpcionesDeEnvio } from "@/components/tienda/OpcionesDeEnvio";
-import { PROVINCIAS, cotizarEnvioADestino, formaDe, textoDeDemora, type OpcionDeEnvio } from "@/lib/tienda/envios";
-import { MEDIOS_DE_PAGO, PreventaSinAceptar, crearPedido, type MedioDePago, type MedioDisponible } from "@/lib/tienda/pedidos";
+import {
+  ACLARACION_DEL_RETIRO,
+  ID_DE_RETIRO,
+  PROVINCIAS,
+  consultarRetiro,
+  cotizarEnvioADestino,
+  formaDe,
+  textoDeDemora,
+  type OpcionDeEnvio,
+  type RetiroEnElLocal,
+} from "@/lib/tienda/envios";
+import { MEDIOS_DE_PAGO, PreventaSinAceptar, crearPedido, type MedioDePago, type MedioDisponible, type PedidoNuevo } from "@/lib/tienda/pedidos";
 import { fechaDelPedido, fechaLarga } from "@/lib/tienda/preventa";
 import { crearPreferencia, listarMedios } from "@/lib/tienda/pagos";
 import { codigoDeCreadorRecordado, creadorPorCodigo, limpiarCodigo } from "@/lib/tienda/creadores";
@@ -76,12 +86,14 @@ const VACIO: Formulario = {
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-function validar(f: Formulario): Partial<Record<keyof Formulario, string>> {
+function validar(f: Formulario, conRetiro = false): Partial<Record<keyof Formulario, string>> {
   const errores: Partial<Record<keyof Formulario, string>> = {};
   if (f.nombre.trim().length < 3) errores.nombre = "Escribí tu nombre y apellido.";
   if (!EMAIL.test(f.email.trim())) errores.email = "Revisá el email: ahí te mandamos la compra.";
   if (f.telefono.replace(/\D/g, "").length < 8) errores.telefono = "Escribí un teléfono con código de área.";
   if (!/^\d{7,11}$/.test(f.documento.replace(/[.\- ]/g, ""))) errores.documento = "Escribí tu DNI o CUIT, sin puntos.";
+  // Con retiro en el local no se pide la dirección.
+  if (conRetiro) return errores;
   if (f.calle.trim().length < 2) errores.calle = "Falta la calle.";
   if (f.numero.trim().length < 1) errores.numero = "Falta el número.";
   if (!/^\d{4}$/.test(f.codigo_postal.trim())) errores.codigo_postal = "El código postal tiene cuatro números.";
@@ -172,6 +184,13 @@ export default function Checkout() {
   const [errorDeEnvio, setErrorDeEnvio] = useState<string | null>(null);
   // Sube cuando el servidor avisa que el envío cambió al confirmar: se vuelve a cotizar.
   const [recotizar, setRecotizar] = useState(0);
+  // Retiro en el local: si el panel lo tiene encendido y este carrito se puede retirar, se ofrece al principio del paso
+  // de envío. Quien lo elige no carga dirección ni cotiza un envío. `revisarRetiro` sube cuando el servidor avisa, al
+  // confirmar, que ya no se puede retirar: se vuelve a preguntar.
+  const [retiro, setRetiro] = useState<RetiroEnElLocal | null>(null);
+  const [eligioRetirar, setEligioRetirar] = useState(false);
+  const [revisarRetiro, setRevisarRetiro] = useState(0);
+  const conRetiro = eligioRetirar && retiro !== null;
   const [enviando, setEnviando] = useState(false);
   const [abriendoElPago, setAbriendoElPago] = useState(false);
   const [errorDelServidor, setErrorDelServidor] = useState<string | null>(null);
@@ -244,6 +263,20 @@ export default function Checkout() {
       cancelado = true;
     };
   }, [user]);
+
+  useEffect(() => {
+    if (cargando || lineas.length === 0) return;
+    let cancelado = false;
+    void consultarRetiro(itemsDeEnvio).then((datos) => {
+      if (cancelado) return;
+      setRetiro(datos);
+      // Si dejó de ofrecerse (cambió el carrito o se apagó en el panel), la compra vuelve al envío.
+      if (!datos) setEligioRetirar(false);
+    });
+    return () => {
+      cancelado = true;
+    };
+  }, [cargando, lineas.length, claveDeEnvio, revisarRetiro]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // El envío depende del destino: se cotiza cuando están el código postal, la localidad y la provincia.
   const destinoCompleto =
@@ -345,11 +378,27 @@ export default function Checkout() {
 
   async function confirmar(evento: FormEvent) {
     evento.preventDefault();
-    const nuevosErrores = { ...validar(f), ...(faltaSucursal ? { sucursal_id: "Elegí la sucursal donde retirás." } : {}) };
+    const nuevosErrores = { ...validar(f, conRetiro), ...(!conRetiro && faltaSucursal ? { sucursal_id: "Elegí la sucursal donde retirás." } : {}) };
     setErrores(nuevosErrores);
     const sinAceptar = preventaFecha !== null && !aceptoLaPreventa;
     setFaltaAceptarLaPreventa(sinAceptar);
-    if (Object.keys(nuevosErrores).length > 0 || sinAceptar || !listoParaComprar || !elegida || cotizando) return;
+    // Con retiro en el local va solo la opción: no hay dirección ni cotización. Con envío, la opción cotizada y elegida.
+    const envioDelPedido: PedidoNuevo["envio"] | null = conRetiro
+      ? { opcion: ID_DE_RETIRO, precio_visto: 0 }
+      : elegida && !cotizando
+        ? {
+            calle: f.calle.trim(),
+            numero: f.numero.trim(),
+            piso: f.piso.trim() || undefined,
+            codigo_postal: f.codigo_postal.trim(),
+            localidad: f.localidad.trim(),
+            provincia: f.provincia,
+            opcion: elegida.id,
+            sucursal_id: conSucursal ? Number(f.sucursal_id) : undefined,
+            precio_visto: elegida.precio,
+          }
+        : null;
+    if (Object.keys(nuevosErrores).length > 0 || sinAceptar || !listoParaComprar || !envioDelPedido) return;
     setEnviando(true);
     setErrorDelServidor(null);
     // Con la compra ya creada la página se va (al pago o a la compra): el botón no se vuelve a habilitar.
@@ -359,17 +408,7 @@ export default function Checkout() {
         items: lineas.map(({ linea }) => ({ product_id: linea.productoId, quantity: linea.cantidad })),
         servicios: serviciosElegidos.length > 0 ? serviciosElegidos.map((s) => s.id) : undefined,
         comprador: { nombre: f.nombre.trim(), email: f.email.trim(), telefono: f.telefono.trim(), documento: f.documento.replace(/[.\- ]/g, "") },
-        envio: {
-          calle: f.calle.trim(),
-          numero: f.numero.trim(),
-          piso: f.piso.trim() || undefined,
-          codigo_postal: f.codigo_postal.trim(),
-          localidad: f.localidad.trim(),
-          provincia: f.provincia,
-          opcion: elegida.id,
-          sucursal_id: conSucursal ? Number(f.sucursal_id) : undefined,
-          precio_visto: elegida.precio,
-        },
+        envio: envioDelPedido,
         medio_pago: f.medio_pago,
         cupon: f.cupon.trim() || undefined,
         codigo_creador: f.codigo_creador.trim() || undefined,
@@ -378,7 +417,20 @@ export default function Checkout() {
       });
       // Guardar los datos en la cuenta es una comodidad: corre mientras se abre el pago y no frena la compra.
       let datosGuardados: Promise<unknown> = Promise.resolve();
-      if (user && guardarEnLaCuenta) {
+      if (user && guardarEnLaCuenta && conRetiro) {
+        // Con retiro no hay dirección nueva: se guardan los datos y las direcciones quedan como estaban. Si no se
+        // habían podido leer, se leen ahora; si tampoco se puede, no se guarda nada.
+        datosGuardados = (misDatos ? Promise.resolve(misDatos) : leerMisDatos())
+          .then((actuales) =>
+            guardarMisDatos(user.id, {
+              nombre: f.nombre.trim(),
+              telefono: f.telefono.trim(),
+              documento: f.documento.replace(/[.\- ]/g, ""),
+              direcciones: actuales?.direcciones ?? [],
+            }),
+          )
+          .catch(() => undefined);
+      } else if (user && guardarEnLaCuenta) {
         const direccion: DireccionGuardada = {
           calle: f.calle.trim(),
           numero: f.numero.trim(),
@@ -431,6 +483,11 @@ export default function Checkout() {
       setErrorDelServidor(mensaje);
       // El envío cambió desde que se cotizó (otro precio, o el transporte ya no cotiza): se cotiza de nuevo.
       if (/^El envío cambió/.test(mensaje)) setRecotizar((n) => n + 1);
+      // El retiro en el local dejó de estar disponible (se apagó en el panel o cambió el carrito): vuelve el envío.
+      if (/^El retiro en el local no está disponible/.test(mensaje)) {
+        setEligioRetirar(false);
+        setRevisarRetiro((n) => n + 1);
+      }
     } finally {
       if (!creado) setEnviando(false);
     }
@@ -449,7 +506,7 @@ export default function Checkout() {
     );
   }
 
-  const costoEnvio = elegida?.precio ?? 0;
+  const costoEnvio = conRetiro ? 0 : (elegida?.precio ?? 0);
   const total = subtotalDelMedio + costoEnvio;
 
   return (
@@ -483,7 +540,7 @@ export default function Checkout() {
               <Campo etiqueta="Teléfono" error={errores.telefono}>
                 <Input type="tel" value={f.telefono} onChange={(e) => cambiar("telefono", e.target.value)} autoComplete="tel" placeholder="Con código de área" />
               </Campo>
-              <Campo etiqueta="DNI o CUIT (para el envío y la factura)" error={errores.documento}>
+              <Campo etiqueta={conRetiro ? "DNI o CUIT (para la factura)" : "DNI o CUIT (para el envío y la factura)"} error={errores.documento}>
                 <Input value={f.documento} onChange={(e) => cambiar("documento", e.target.value)} inputMode="numeric" />
               </Campo>
             </div>
@@ -500,88 +557,131 @@ export default function Checkout() {
           </section>
 
           <section className="space-y-4">
-            <h2 className="text-[20px] font-bold leading-[26px]">2. Envío</h2>
-            <p className="text-sm text-muted-foreground">Mandamos a todo el país, salvo Tierra del Fuego. El costo depende del código postal y del tamaño del paquete.</p>
-            {misDatos && misDatos.direcciones.length > 0 && (
-              <Campo etiqueta="Tus direcciones guardadas">
-                <select
-                  value=""
-                  onChange={(e) => {
-                    const elegida = misDatos.direcciones[Number(e.target.value)];
-                    if (elegida) setF((previo) => ({ ...previo, ...direccionAlFormulario(elegida) }));
-                  }}
-                  className={CLASE_SELECT}
+            <h2 className="text-[20px] font-bold leading-[26px]">{retiro ? "2. Envío o retiro" : "2. Envío"}</h2>
+            {retiro && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label
+                  className={cn(
+                    "flex cursor-pointer gap-3 rounded-2xl border p-4 transition-colors",
+                    !conRetiro ? "border-foreground bg-secondary" : "border-border bg-card hover:bg-secondary",
+                  )}
                 >
-                  <option value="">Elegí una para completar la dirección</option>
-                  {misDatos.direcciones.map((d, i) => (
-                    <option key={`${textoDeDireccion(d)}-${i}`} value={String(i)}>
-                      {textoDeDireccion(d)}
-                    </option>
-                  ))}
-                </select>
-              </Campo>
+                  <input type="radio" name="entrega" checked={!conRetiro} onChange={() => setEligioRetirar(false)} className="mt-1" />
+                  <span className="flex-1 space-y-1">
+                    <span className="block font-bold">Envío</span>
+                    <span className="block text-sm text-muted-foreground">A todo el país, salvo Tierra del Fuego</span>
+                  </span>
+                </label>
+                <label
+                  className={cn(
+                    "flex cursor-pointer gap-3 rounded-2xl border p-4 transition-colors",
+                    conRetiro ? "border-foreground bg-secondary" : "border-border bg-card hover:bg-secondary",
+                  )}
+                >
+                  <input type="radio" name="entrega" checked={conRetiro} onChange={() => setEligioRetirar(true)} className="mt-1" />
+                  <span className="flex-1 space-y-1">
+                    <span className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="font-bold">Retiro en el local</span>
+                      <span className="font-bold">Sin cargo</span>
+                    </span>
+                    <span className="block text-sm text-muted-foreground">Pasás a buscarlo cuando te avisamos que está listo</span>
+                  </span>
+                </label>
+              </div>
             )}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-6">
-              <div className="sm:col-span-4">
-                <Campo etiqueta="Calle" error={errores.calle}>
-                  <Input value={f.calle} onChange={(e) => cambiar("calle", e.target.value)} autoComplete="address-line1" />
-                </Campo>
+            {conRetiro && retiro ? (
+              <div className="space-y-2 rounded-2xl border border-border bg-card p-4 text-sm">
+                <p className="font-bold">Dónde y cuándo se retira</p>
+                <p>{retiro.direccion}</p>
+                <p>{retiro.horario}</p>
+                {retiro.indicaciones && <p>{retiro.indicaciones}</p>}
+                <p className="rounded-xl bg-secondary p-3 font-medium">{ACLARACION_DEL_RETIRO}</p>
               </div>
-              <div className="sm:col-span-2">
-                <Campo etiqueta="Número" error={errores.numero}>
-                  <Input value={f.numero} onChange={(e) => cambiar("numero", e.target.value)} />
-                </Campo>
-              </div>
-              <div className="sm:col-span-3">
-                <Campo etiqueta="Piso y departamento (opcional)">
-                  <Input value={f.piso} onChange={(e) => cambiar("piso", e.target.value)} autoComplete="address-line2" />
-                </Campo>
-              </div>
-              <div className="sm:col-span-3">
-                <Campo etiqueta="Código postal" error={errores.codigo_postal}>
-                  <Input value={f.codigo_postal} onChange={(e) => cambiar("codigo_postal", e.target.value)} inputMode="numeric" maxLength={4} autoComplete="postal-code" />
-                </Campo>
-              </div>
-              <div className="sm:col-span-3">
-                <Campo etiqueta="Localidad" error={errores.localidad}>
-                  <Input value={f.localidad} onChange={(e) => cambiar("localidad", e.target.value)} autoComplete="address-level2" />
-                </Campo>
-              </div>
-              <div className="sm:col-span-3">
-                <Campo etiqueta="Provincia" error={errores.provincia}>
-                  <select value={f.provincia} onChange={(e) => cambiar("provincia", e.target.value)} className={CLASE_SELECT} autoComplete="address-level1">
-                    <option value="">Elegí la provincia</option>
-                    {PROVINCIAS.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
-                  </select>
-                </Campo>
-              </div>
-            </div>
+            ) : (
+              <>
+                <p className="text-sm text-muted-foreground">Mandamos a todo el país, salvo Tierra del Fuego. El costo depende del código postal y del tamaño del paquete.</p>
+                {misDatos && misDatos.direcciones.length > 0 && (
+                  <Campo etiqueta="Tus direcciones guardadas">
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const elegida = misDatos.direcciones[Number(e.target.value)];
+                        if (elegida) setF((previo) => ({ ...previo, ...direccionAlFormulario(elegida) }));
+                      }}
+                      className={CLASE_SELECT}
+                    >
+                      <option value="">Elegí una para completar la dirección</option>
+                      {misDatos.direcciones.map((d, i) => (
+                        <option key={`${textoDeDireccion(d)}-${i}`} value={String(i)}>
+                          {textoDeDireccion(d)}
+                        </option>
+                      ))}
+                    </select>
+                  </Campo>
+                )}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-6">
+                  <div className="sm:col-span-4">
+                    <Campo etiqueta="Calle" error={errores.calle}>
+                      <Input value={f.calle} onChange={(e) => cambiar("calle", e.target.value)} autoComplete="address-line1" />
+                    </Campo>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <Campo etiqueta="Número" error={errores.numero}>
+                      <Input value={f.numero} onChange={(e) => cambiar("numero", e.target.value)} />
+                    </Campo>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Campo etiqueta="Piso y departamento (opcional)">
+                      <Input value={f.piso} onChange={(e) => cambiar("piso", e.target.value)} autoComplete="address-line2" />
+                    </Campo>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Campo etiqueta="Código postal" error={errores.codigo_postal}>
+                      <Input value={f.codigo_postal} onChange={(e) => cambiar("codigo_postal", e.target.value)} inputMode="numeric" maxLength={4} autoComplete="postal-code" />
+                    </Campo>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Campo etiqueta="Localidad" error={errores.localidad}>
+                      <Input value={f.localidad} onChange={(e) => cambiar("localidad", e.target.value)} autoComplete="address-level2" />
+                    </Campo>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <Campo etiqueta="Provincia" error={errores.provincia}>
+                      <select value={f.provincia} onChange={(e) => cambiar("provincia", e.target.value)} className={CLASE_SELECT} autoComplete="address-level1">
+                        <option value="">Elegí la provincia</option>
+                        {PROVINCIAS.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </select>
+                    </Campo>
+                  </div>
+                </div>
 
-            <div className="space-y-3">
-              {!destinoCompleto ? (
-                <p className="rounded-2xl border border-dashed border-border p-4 text-sm text-muted-foreground">
-                  Completá el código postal, la localidad y la provincia para ver cuánto sale el envío.
-                </p>
-              ) : cotizando && opciones === null ? (
-                <p className="rounded-2xl border border-border p-4 text-sm text-muted-foreground">Cotizando el envío</p>
-              ) : errorDeEnvio ? (
-                <p className="rounded-xl bg-error-fondo p-3 text-sm text-danger">{errorDeEnvio}</p>
-              ) : (
-                <OpcionesDeEnvio
-                  opciones={opciones ?? []}
-                  elegidaId={f.opcion_envio}
-                  onElegir={(id) => setF((previo) => (previo.opcion_envio === id ? previo : { ...previo, opcion_envio: id, sucursal_id: "" }))}
-                  sucursalId={f.sucursal_id}
-                  onElegirSucursal={(id) => cambiar("sucursal_id", id)}
-                  errorDeSucursal={errores.sucursal_id}
-                  enPreventa={preventaFecha !== null}
-                />
-              )}
-            </div>
+                <div className="space-y-3">
+                  {!destinoCompleto ? (
+                    <p className="rounded-2xl border border-dashed border-border p-4 text-sm text-muted-foreground">
+                      Completá el código postal, la localidad y la provincia para ver cuánto sale el envío.
+                    </p>
+                  ) : cotizando && opciones === null ? (
+                    <p className="rounded-2xl border border-border p-4 text-sm text-muted-foreground">Cotizando el envío</p>
+                  ) : errorDeEnvio ? (
+                    <p className="rounded-xl bg-error-fondo p-3 text-sm text-danger">{errorDeEnvio}</p>
+                  ) : (
+                    <OpcionesDeEnvio
+                      opciones={opciones ?? []}
+                      elegidaId={f.opcion_envio}
+                      onElegir={(id) => setF((previo) => (previo.opcion_envio === id ? previo : { ...previo, opcion_envio: id, sucursal_id: "" }))}
+                      sucursalId={f.sucursal_id}
+                      onElegirSucursal={(id) => cambiar("sucursal_id", id)}
+                      errorDeSucursal={errores.sucursal_id}
+                      enPreventa={preventaFecha !== null}
+                    />
+                  )}
+                </div>
+              </>
+            )}
           </section>
 
           <section className="space-y-4">
@@ -642,8 +742,13 @@ export default function Checkout() {
                 {creadorDelCodigo.estado === "valido" && <span className="block text-xs text-success">Código de {creadorDelCodigo.nombre}. No cambia tu precio.</span>}
                 {creadorDelCodigo.estado === "invalido" && <span className="block text-xs text-danger">Ese código no existe o ya no está activo. Podés seguir igual: tu precio no cambia.</span>}
               </Campo>
-              <Campo etiqueta="Nota para el envío (opcional)">
-                <Input value={f.notas} onChange={(e) => cambiar("notas", e.target.value)} maxLength={300} placeholder="Horarios, referencias, portero" />
+              <Campo etiqueta={conRetiro ? "Nota para el pedido (opcional)" : "Nota para el envío (opcional)"}>
+                <Input
+                  value={f.notas}
+                  onChange={(e) => cambiar("notas", e.target.value)}
+                  maxLength={300}
+                  placeholder={conRetiro ? "Algo que tengamos que saber" : "Horarios, referencias, portero"}
+                />
               </Campo>
             </div>
           </section>
@@ -673,10 +778,13 @@ export default function Checkout() {
               <span className="tabular-nums">{formatearPesos(subtotalDelMedio)}</span>
             </div>
             <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground">{elegida?.transporte ? `Envío con ${elegida.transporte}` : "Envío"}</span>
-              <span className="shrink-0 tabular-nums">{cotizando ? "Cotizando" : !elegida ? "A calcular" : elegida.gratis ? "Sin cargo" : formatearPesos(elegida.precio)}</span>
+              <span className="text-muted-foreground">{conRetiro ? "Retiro en el local" : elegida?.transporte ? `Envío con ${elegida.transporte}` : "Envío"}</span>
+              <span className="shrink-0 tabular-nums">
+                {conRetiro ? "Sin cargo" : cotizando ? "Cotizando" : !elegida ? "A calcular" : elegida.gratis ? "Sin cargo" : formatearPesos(elegida.precio)}
+              </span>
             </div>
-            {elegida && textoDeDemora(elegida) && (
+            {conRetiro && <p className="text-xs text-muted-foreground">{ACLARACION_DEL_RETIRO}</p>}
+            {!conRetiro && elegida && textoDeDemora(elegida) && (
               <p className="text-xs text-muted-foreground">
                 {textoDeDemora(elegida)} {preventaFecha ? "desde el despacho" : "desde que se acredita el pago"}.
               </p>
@@ -689,14 +797,15 @@ export default function Checkout() {
             {user && (
               <label className="flex items-start gap-2 text-sm">
                 <input type="checkbox" checked={guardarEnLaCuenta} onChange={(e) => setGuardarEnLaCuenta(e.target.checked)} className="mt-1" />
-                <span>Guardar mis datos y esta dirección en mi cuenta para la próxima compra</span>
+                <span>{conRetiro ? "Guardar mis datos en mi cuenta para la próxima compra" : "Guardar mis datos y esta dirección en mi cuenta para la próxima compra"}</span>
               </label>
             )}
             {preventaFecha && (
               <div className="space-y-2 rounded-xl border border-foreground bg-secondary p-3 text-sm">
                 <p>
-                  <strong className="font-bold">Compra en preventa.</strong> Tu pedido lleva productos que todavía no tienen stock: se despacha completo desde el{" "}
-                  {fechaLarga(preventaFecha)}.
+                  <strong className="font-bold">Compra en preventa.</strong> Tu pedido lleva productos que todavía no tienen stock:{" "}
+                  {conRetiro ? "se prepara completo" : "se despacha completo"} desde el {fechaLarga(preventaFecha)}.
+                  {conRetiro ? " Te avisamos cuando esté listo para retirar." : ""}
                 </p>
                 <label className="flex items-start gap-2 font-medium">
                   <input
@@ -709,7 +818,9 @@ export default function Checkout() {
                     aria-invalid={faltaAceptarLaPreventa || undefined}
                     className="mt-1"
                   />
-                  <span>Acepto que mi pedido se despacha desde el {fechaLarga(preventaFecha)}</span>
+                  <span>
+                    Acepto que mi pedido se {conRetiro ? "prepara" : "despacha"} desde el {fechaLarga(preventaFecha)}
+                  </span>
                 </label>
                 {faltaAceptarLaPreventa && (
                   <p role="alert" className="text-danger">
@@ -719,7 +830,7 @@ export default function Checkout() {
               </div>
             )}
             {errorDelServidor && <p className="rounded-xl bg-error-fondo p-3 text-sm text-danger">{errorDelServidor}</p>}
-            <Button type="submit" size="lg" className="w-full" disabled={enviando || cotizando || !listoParaComprar || !elegida}>
+            <Button type="submit" size="lg" className="w-full" disabled={enviando || !listoParaComprar || (!conRetiro && (cotizando || !elegida))}>
               {abriendoElPago ? `Abriendo ${proveedorEnLinea(f.medio_pago) ?? "el pago"}` : enviando ? "Creando tu pedido" : "Confirmar la compra"}
             </Button>
             <p className="text-xs text-muted-foreground">
