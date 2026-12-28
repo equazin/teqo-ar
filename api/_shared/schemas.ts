@@ -118,6 +118,9 @@ export const updateOrderSchema = z.object({
   reenviar_aviso: z.boolean().optional(),
   // Solo compras de la tienda: pasar la compra a enviada o entregada sin mandarle el mail al comprador.
   sin_aviso: z.boolean().optional(),
+  // Solo compras de la tienda (Logística y envío › Retiro en el local): la compra se retira en el local y ya se
+  // puede pasar a buscar. Queda lista para retirar y, salvo con sin_aviso, le llega el aviso al comprador.
+  retiro_en_local: z.boolean().optional(),
 });
 
 // Fields an admin/vendedor can update on profiles

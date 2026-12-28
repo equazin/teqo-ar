@@ -64,6 +64,12 @@ export const textoDelRetiro = (r: DatosDelRetiro): string => [r.direccion, r.hor
 /** Lo que el pedido guarda como texto de la entrega (orders.shipping_address), en lugar de una dirección de envío. */
 export const textoDeDondeSeRetira = (r: DatosDelRetiro): string => `Retiro en el local: ${r.direccion}`;
 
+/** Lo que dice el panel cuando se quiere avisar un retiro y faltan la dirección o el horario del local. */
+export const MENSAJE_FALTAN_DATOS_DEL_RETIRO = "Para avisar que se puede retirar, cargá la dirección y el horario del local en Configuración › Envíos.";
+
+/** Lo que dice el panel cuando se le quiere cargar un transporte a una compra que se hizo con retiro en el local. */
+export const MENSAJE_SE_COMPRO_CON_RETIRO = "Esta compra se hizo con retiro en el local: no lleva transporte ni seguimiento.";
+
 /** Si el pedido es con retiro en el local: los datos que quedaron guardados en su detalle. Nulo si es un envío. */
 export function retiroDelPedido(detalle: unknown): DatosDelRetiro | null {
   const d = objeto(detalle);
@@ -80,4 +86,36 @@ export function detalleConRetiroAlDia(detalle: unknown, configuracion: unknown):
   const alDia = leerDatosDelRetiro(configuracion);
   if (!retiroCompleto(alDia)) return null;
   return { ...objeto(detalle), retiro: alDia, sucursal: textoDelRetiro(alDia) };
+}
+
+/** Lo que tenía como envío una compra que el panel pasó a retiro en el local. */
+export interface EnvioAntesDelRetiro {
+  shipping_address: string | null;
+  shipping_transport: string | null;
+  shipping_provider: string | null;
+  tracking_number: string | null;
+}
+
+/**
+ * El detalle de una compra que el panel deja para retirar en el local (Logística y envío › Retiro en el local). Si se
+ * compró con envío, deja de ser un envío: sin transporte ni envío por crear, y lo que tenía queda guardado en
+ * `antes_del_retiro`, por si hay que volver atrás. Si ya era con retiro, solo se ponen al día la dirección y el horario.
+ */
+export function detalleQuePasaARetiro(detalle: unknown, datos: DatosDelRetiro, envio: EnvioAntesDelRetiro): Record<string, unknown> {
+  const actual = objeto(detalle);
+  const delRetiro = { retiro: datos, sucursal: textoDelRetiro(datos) };
+  if (actual.opcion === ID_DE_RETIRO) return { ...actual, ...delRetiro };
+  return { ...actual, opcion: ID_DE_RETIRO, sucursal_id: null, transporte: null, zipnova: null, ...delRetiro, antes_del_retiro: { detalle: actual, ...envio } };
+}
+
+/**
+ * Lo contrario: a una compra que el panel había pasado a retiro se le carga un transporte, así que vuelve a ser el
+ * envío que era. Nulo si el pedido no es con retiro o se compró con retiro (no hay envío al que volver).
+ */
+export function envioAntesDelRetiro(detalle: unknown): { envio_detalle: Record<string, unknown>; shipping_address: string | null; shipping_transport: string | null } | null {
+  const actual = objeto(detalle);
+  if (actual.opcion !== ID_DE_RETIRO || !actual.antes_del_retiro || typeof actual.antes_del_retiro !== "object") return null;
+  const antes = objeto(actual.antes_del_retiro);
+  const texto = (valor: unknown): string | null => (typeof valor === "string" && valor !== "" ? valor : null);
+  return { envio_detalle: objeto(antes.detalle), shipping_address: texto(antes.shipping_address), shipping_transport: texto(antes.shipping_transport) };
 }

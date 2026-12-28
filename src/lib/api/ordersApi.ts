@@ -64,6 +64,11 @@ export async function patchOrder(payload: {
   reenviar_aviso?: boolean;
   /** Compras de la tienda: pasa la compra a enviada o entregada sin mandarle el mail al comprador. */
   sin_aviso?: boolean;
+  /**
+   * Compras de la tienda (Logística y envío › Retiro en el local): la compra se retira en el local y ya se puede
+   * pasar a buscar. Queda lista para retirar y, salvo con sin_aviso, le llega el correo al comprador.
+   */
+  retiro_en_local?: boolean;
 }): Promise<Order & { aviso?: AvisoAlComprador; mail_saliendo?: MailAlComprador }> {
   return callVercelApi<Order & { aviso?: AvisoAlComprador; mail_saliendo?: MailAlComprador }>("/api/orders", "PATCH", {
     id: payload.id,
@@ -76,6 +81,7 @@ export async function patchOrder(payload: {
     ...(payload.notificar ? { notificar: true } : {}),
     ...(payload.reenviar_aviso ? { reenviar_aviso: true } : {}),
     ...(payload.sin_aviso ? { sin_aviso: true } : {}),
+    ...(payload.retiro_en_local ? { retiro_en_local: true } : {}),
   });
 }
 

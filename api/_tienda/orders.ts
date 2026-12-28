@@ -5,8 +5,19 @@ import { createOrderSchema, updateOrderSchema, ORDER_STATUSES, type OrderStatus 
 import { getSupabaseClient, getSupabaseAdmin } from "../_shared/supabaseServer.js";
 import { notifyOrderStatusChange } from "../_shared/notifications.js";
 import { avisarAlComprador, avisarDespues, type ResultadoDelAviso, type TipoDeAviso } from "../_shared/avisos.js";
-import { datosDelEnvioCargadoAMano } from "../_shared/andreani.js";
-import { CLAVE_DE_RETIRO, detalleConRetiroAlDia, retiroDelPedido, textoDeDondeSeRetira } from "../_shared/retiro.js";
+import { datosDelEnvioCargadoAMano, SEGUIMIENTO_EN_BLANCO } from "../_shared/andreani.js";
+import {
+  CLAVE_DE_RETIRO,
+  MENSAJE_FALTAN_DATOS_DEL_RETIRO,
+  MENSAJE_SE_COMPRO_CON_RETIRO,
+  detalleConRetiroAlDia,
+  detalleQuePasaARetiro,
+  envioAntesDelRetiro,
+  leerDatosDelRetiro,
+  retiroCompleto,
+  retiroDelPedido,
+  textoDeDondeSeRetira,
+} from "../_shared/retiro.js";
 import type { ApiRole } from "../_shared/roles.js";
 
 /**
@@ -248,6 +259,63 @@ export async function cambiarEstadoDeLaTienda(
   return { data, aviso, mailSaliendo };
 }
 
+/** Por qué una compra no se puede dejar lista para retirar, según su estado. */
+const SIN_AVISO_DE_RETIRO: Partial<Record<EstadoDeLaTienda, string>> = {
+  pendiente_pago: "La compra todavía no está paga: se puede avisar que está lista para retirar cuando el pago esté acreditado.",
+  vencido: "La compra venció sin pagarse: no se puede dejar lista para retirar.",
+  entregado: "La compra ya figura entregada.",
+  cancelado: "La compra está cancelada: no se puede dejar lista para retirar.",
+  reintegrado: "La compra está reintegrada: no se puede dejar lista para retirar.",
+};
+
+/**
+ * Logística y envío › Retiro en el local: la compra se retira en el local y ya se puede pasar a buscar. Vale también
+ * para una que se compró con envío y se acordó retirar: deja de ser un envío (api/_shared/retiro.ts). El correo lleva
+ * la dirección y el horario que el panel tiene cargados hoy; sin ellos no se avisa nada.
+ * Pagada o en preparación, pasa a lista para retirar: descuenta el stock y el aviso sale después de responder. Si ya
+ * estaba enviada o lista, se ponen al día los datos y el aviso sale de nuevo, sin tocar el estado ni el stock.
+ */
+async function avisarQueSePuedeRetirar(
+  pedido: PedidoActual,
+  userId: string | null,
+  sinAviso: boolean,
+): Promise<{ error?: string; estado?: number; data?: unknown; aviso?: ResultadoDelAviso; mailSaliendo?: TipoDeAviso }> {
+  const admin = getSupabaseAdmin();
+  const actual = pedido.status;
+  if (actual !== "pagado" && actual !== "preparando" && actual !== "enviado") {
+    return { error: (esDeLaTienda(actual) && SIN_AVISO_DE_RETIRO[actual]) || `Una compra en estado "${actual}" no se puede dejar lista para retirar.`, estado: 409 };
+  }
+  const { data: configuracion } = await admin.from("tienda_configuracion").select("valor").eq("clave", CLAVE_DE_RETIRO).maybeSingle();
+  const datos = leerDatosDelRetiro((configuracion as { valor?: unknown } | null)?.valor);
+  if (!retiroCompleto(datos)) return { error: MENSAJE_FALTAN_DATOS_DEL_RETIRO, estado: 409 };
+  const { data: fila } = await admin.from("orders").select("envio_detalle, shipping_address, shipping_transport, shipping_provider, tracking_number").eq("id", pedido.id).maybeSingle();
+  const guardado = (fila ?? {}) as { envio_detalle?: unknown } & Partial<Record<"shipping_address" | "shipping_transport" | "shipping_provider" | "tracking_number", string | null>>;
+  const cambios: Record<string, unknown> = {
+    envio_detalle: detalleQuePasaARetiro(guardado.envio_detalle, datos, {
+      shipping_address: guardado.shipping_address ?? null,
+      shipping_transport: guardado.shipping_transport ?? null,
+      shipping_provider: guardado.shipping_provider ?? null,
+      tracking_number: guardado.tracking_number ?? null,
+    }),
+    shipping_address: textoDeDondeSeRetira(datos),
+    // Ya no es un envío: sin transporte ni seguimiento, para que ninguna corrida lo siga consultando.
+    shipping_provider: null,
+    tracking_number: null,
+    shipping_transport: null,
+    envio_seguimiento_url: null,
+    ...SEGUIMIENTO_EN_BLANCO,
+  };
+  if (actual !== "enviado") return cambiarEstadoDeLaTienda(pedido, "enviado", cambios, userId, { sinAviso, avisoDespues: true });
+
+  const { data: cambiadas, error } = await admin.from("orders").update(cambios).eq("id", pedido.id).eq("status", "enviado").select("id");
+  if (error) return { error: error.message, estado: 500 };
+  if (!cambiadas || cambiadas.length === 0) return { error: "La compra ya cambió de estado.", estado: 409 };
+  await admin.from("activity_logs").insert({ user_id: userId, action: "avisar_retiro_en_local", entity_type: "order", entity_id: String(pedido.id), metadata: { estado: actual } });
+  const aviso = sinAviso ? undefined : await avisarAlComprador(pedido.id, "enviado", { reenviar: true });
+  const { data } = await admin.from("orders").select("*").eq("id", pedido.id).single();
+  return { data, aviso };
+}
+
 async function updateOrder(req: VercelRequest, res: VercelResponse) {
   try {
     const supabase = getSupabaseClient(req);
@@ -258,7 +326,7 @@ async function updateOrder(req: VercelRequest, res: VercelResponse) {
     const parsed = updateOrderSchema.safeParse(req.body ?? {});
     if (!parsed.success) return fail(res, "Invalid payload", 400, parsed.error.flatten());
 
-    const { id, status, notificar, reenviar_aviso, sin_aviso, ...rest } = parsed.data;
+    const { id, status, notificar, reenviar_aviso, sin_aviso, retiro_en_local, ...rest } = parsed.data;
 
     // Validate status transition is allowed for this role
     if (status !== undefined && !ALLOWED_TRANSITIONS[role].includes(status)) {
@@ -288,9 +356,21 @@ async function updateOrder(req: VercelRequest, res: VercelResponse) {
         if (!aviso.enviado) return fail(res, aviso.motivo, 409);
         return ok(res, { reenviado: tipo });
       }
+      const bearer = req.headers.authorization?.slice(7) ?? "";
+      // Logística y envío › Retiro en el local: deja la compra lista para retirar y le avisa al comprador.
+      if (retiro_en_local) {
+        if (!ALLOWED_TRANSITIONS[role].includes("enviado")) return fail(res, `Role '${role}' cannot set order status to 'enviado'`, 403);
+        const userId = (await supabase.auth.getUser(bearer)).data.user?.id ?? null;
+        const resultado = await avisarQueSePuedeRetirar(pedido, userId, sin_aviso === true);
+        if (resultado.error) return fail(res, resultado.error, resultado.estado ?? 500);
+        return ok(res, {
+          ...(resultado.data as Record<string, unknown>),
+          ...(resultado.mailSaliendo ? { mail_saliendo: resultado.mailSaliendo } : {}),
+          ...(resultado.aviso ? { aviso: resultado.aviso } : {}),
+        });
+      }
       if (status !== undefined) {
         if (!esDeLaTienda(status)) return fail(res, `"${status}" no es un estado de la tienda.`, 400);
-        const bearer = req.headers.authorization?.slice(7) ?? "";
         const userId = (await supabase.auth.getUser(bearer)).data.user?.id ?? null;
         // El transporte y el seguimiento que vienen en el mismo pedido se guardan con el cambio de estado:
         // así el mail de "en camino" ya sale con el número.
@@ -301,6 +381,19 @@ async function updateOrder(req: VercelRequest, res: VercelResponse) {
       }
       const cambios = Object.fromEntries(Object.entries(resto).filter(([, valor]) => valor !== undefined));
       if (Object.keys(cambios).length === 0) return fail(res, "No hay datos para guardar: completá el transporte o el número de seguimiento.", 400);
+      // Un transporte o un seguimiento cargados a una compra con retiro en el local: si el panel la había pasado a
+      // retiro, vuelve a ser el envío que era; si se compró con retiro, no hay a dónde mandarla.
+      if (cambios.shipping_provider !== undefined || cambios.tracking_number !== undefined) {
+        const { data: conDetalle } = await admin.from("orders").select("envio_detalle").eq("id", id).maybeSingle();
+        const detalle = (conDetalle as { envio_detalle?: unknown } | null)?.envio_detalle;
+        if (retiroDelPedido(detalle)) {
+          const antes = envioAntesDelRetiro(detalle);
+          if (!antes) return fail(res, MENSAJE_SE_COMPRO_CON_RETIRO, 409);
+          cambios.envio_detalle = antes.envio_detalle;
+          cambios.shipping_address = antes.shipping_address;
+          if (cambios.shipping_transport === undefined) cambios.shipping_transport = antes.shipping_transport;
+        }
+      }
       const { data, error } = await admin.from("orders").update(cambios).eq("id", id).select("*").single();
       if (error) return fail(res, error.message, 500);
       // Transporte y seguimiento cargados a mano: si el panel lo pide, el comprador recibe el mail con esos datos.

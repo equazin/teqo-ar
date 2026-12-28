@@ -187,7 +187,8 @@ export function armarPdfDelPedido(d: DatosDelComprobante, logo: string | null): 
   for (const l of d.lineas) fila(`${l.cantidad} × ${l.nombre}`, pesos(l.precio));
   if (d.descuento > 0) fila("Descuento", `- ${pesos(d.descuento)}`, true);
   const envioTexto = d.envio.costo > 0 ? pesos(d.envio.costo) : d.envio.transporte === "A coordinar" ? "A coordinar" : "Sin cargo";
-  fila(retira ? "Retiro en el local" : d.envio.transporte && d.envio.transporte !== "A coordinar" ? `Envío (${d.envio.transporte})` : "Envío", envioTexto, true, false);
+  // Una compra que se hizo con envío y al final se retira conserva lo que se pagó de envío.
+  fila(retira && !(d.envio.costo > 0) ? "Retiro en el local" : d.envio.transporte && d.envio.transporte !== "A coordinar" ? `Envío (${d.envio.transporte})` : "Envío", envioTexto, true, false);
 
   // Abajo: datos para transferir (o el enlace para pagar) y el total.
   const alto = 40;

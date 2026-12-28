@@ -111,8 +111,9 @@ vi.mock("../../api/_tienda/envios.js", async (original) => ({
 
 const envios = await import("../../api/_tienda/envios");
 const { crearPedido, editarPedido, PreventaSinAceptar } = await import("../../api/_tienda/checkout");
-const { cambiarEstadoDeLaTienda } = await import("../../api/_tienda/orders");
-const { ACLARACION_DEL_RETIRO, MENSAJE_SIN_RETIRO } = await import("../../api/_shared/retiro");
+const pedidos = await import("../../api/_tienda/orders");
+const { cambiarEstadoDeLaTienda } = pedidos;
+const { ACLARACION_DEL_RETIRO, MENSAJE_SIN_RETIRO, MENSAJE_FALTAN_DATOS_DEL_RETIRO, MENSAJE_SE_COMPRO_CON_RETIRO } = await import("../../api/_shared/retiro");
 const { retiroEnElLocal, MENSAJE_ENVIO_CAMBIO } = envios;
 const atender = envios.default;
 
@@ -535,5 +536,240 @@ describe("Pedido preparado y listo: el aviso para pasar a retirar", () => {
     expect(estado.mails).toHaveLength(1);
     expect(estado.mails[0].subject).not.toContain("retirar");
     expect(estado.mails[0].html).not.toContain("listo para retirar");
+  });
+});
+
+describe("Logística y envío › Retiro en el local: avisar por correo que ya se puede retirar", () => {
+  const compra = (status: string, envio_detalle: Record<string, unknown>, resto: Record<string, unknown> = {}) => ({
+    id: 50,
+    order_number: "ORD-0050",
+    status,
+    origen: "tienda",
+    client_id: null,
+    total: 109_000,
+    comprador_email: "comprador@example.com",
+    comprador_nombre: "Comprador de prueba",
+    token_acceso: "t".repeat(48),
+    tracking_number: null,
+    shipping_provider: null,
+    shipping_transport: "Transporte de prueba",
+    envio_seguimiento_url: null,
+    envio_demora_dias_min: 3,
+    envio_demora_dias_max: 6,
+    preventa_fecha: null,
+    pagado_en: "2026-12-20T15:00:00.000Z",
+    payment_method: "transferencia",
+    shipping_address: "Calle 123, Salta, Salta, CP 4400",
+    created_at: "2026-12-20T14:00:00.000Z",
+    products: [],
+    envio_detalle,
+    ...resto,
+  });
+  const conEnvio = { opcion: "domicilio", sucursal_id: null, sucursal: null, transporte: "Transporte de prueba", zipnova: { carrier_id: 7 }, costo: 8_000 };
+  const conRetiro = { opcion: "local", retiro: RETIRO, sucursal: `${RETIRO.direccion}\n${RETIRO.horario}\n${RETIRO.indicaciones}`, costo: 0 };
+  const SUCURSAL = `${RETIRO.direccion}\n${RETIRO.horario}\n${RETIRO.indicaciones}`;
+
+  /** Lo que manda el panel al tocar un botón del bloque Logística y envío. */
+  function modificar(cuerpo: Record<string, unknown>) {
+    const respuesta = { codigo: 0, json: null as { ok: boolean; data?: Record<string, unknown>; error?: string } | null };
+    const res = {
+      status(codigo: number) {
+        respuesta.codigo = codigo;
+        return res;
+      },
+      json(valor: typeof respuesta.json) {
+        respuesta.json = valor;
+        return res;
+      },
+      setHeader() {
+        return res;
+      },
+    };
+    const req = { method: "PATCH", query: {}, headers: { authorization: "Bearer de-prueba" }, body: { id: 50, ...cuerpo } };
+    return pedidos.default(req as unknown as VercelRequest, res as unknown as VercelResponse).then(() => respuesta);
+  }
+  /** Los correos que salen después de responder terminan de salir. */
+  const correosSalidos = async () => {
+    await new Promise((listo) => setTimeout(listo, 20));
+    return estado.mails;
+  };
+
+  it("una compra con envío ya paga pasa a retirarse en el local, queda lista y sale el correo", async () => {
+    estado.pedido = compra("pagado", conEnvio, { shipping_provider: "otro", tracking_number: "TP123", envio_seguimiento_url: "https://transporte.example.com/TP123" });
+    const r = await modificar({ retiro_en_local: true });
+    expect(r.codigo).toBe(200);
+    expect(r.json?.data).toMatchObject({ status: "enviado", mail_saliendo: "enviado" });
+    expect(estado.pedido).toMatchObject({
+      status: "enviado",
+      shipping_address: "Retiro en el local: Calle de Prueba 123, Ciudad Ejemplo",
+      shipping_provider: null,
+      tracking_number: null,
+      shipping_transport: null,
+      envio_seguimiento_url: null,
+    });
+    expect(estado.pedido?.envio_detalle).toEqual({
+      ...conEnvio,
+      opcion: "local",
+      sucursal_id: null,
+      transporte: null,
+      zipnova: null,
+      retiro: RETIRO,
+      sucursal: SUCURSAL,
+      antes_del_retiro: {
+        detalle: conEnvio,
+        shipping_address: "Calle 123, Salta, Salta, CP 4400",
+        shipping_transport: "Transporte de prueba",
+        shipping_provider: "otro",
+        tracking_number: "TP123",
+      },
+    });
+    expect(llamadasA("tienda_descontar_stock")).toHaveLength(1);
+    const correos = await correosSalidos();
+    expect(correos).toHaveLength(1);
+    expect(correos[0].to).toBe("comprador@example.com");
+    expect(correos[0].subject).toBe("Tu compra ORD-0050 está lista para retirar");
+    expect(correos[0].html).toContain("<strong>Dónde:</strong> Calle de Prueba 123, Ciudad Ejemplo");
+    expect(correos[0].html).toContain("<strong>Cuándo:</strong> Lunes a viernes de 10 a 17 h");
+    expect(correos[0].html).not.toContain("TP123");
+    expect(correos[0].html).not.toContain("Salta");
+  });
+
+  it("con Notificar al cliente destildado, queda lista sin mandar ningún correo", async () => {
+    estado.pedido = compra("preparando", conEnvio);
+    const r = await modificar({ retiro_en_local: true, sin_aviso: true });
+    expect(r.codigo).toBe(200);
+    expect(r.json?.data).not.toHaveProperty("mail_saliendo");
+    expect(estado.pedido?.status).toBe("enviado");
+    expect((estado.pedido?.envio_detalle as { opcion: string }).opcion).toBe("local");
+    expect(await correosSalidos()).toHaveLength(0);
+  });
+
+  it("vale aunque el retiro no se ofrezca en la compra, mientras estén la dirección y el horario", async () => {
+    guardarRetiro({ activo: false, ...RETIRO });
+    estado.pedido = compra("pagado", conEnvio);
+    const r = await modificar({ retiro_en_local: true });
+    expect(r.codigo).toBe(200);
+    expect(estado.pedido?.status).toBe("enviado");
+    expect(await correosSalidos()).toHaveLength(1);
+  });
+
+  it("una compra que ya era con retiro queda lista con la dirección y el horario de hoy, sin nada a qué volver", async () => {
+    estado.pedido = compra("preparando", conRetiro, { shipping_address: "Retiro en el local: Calle de Prueba 123, Ciudad Ejemplo", shipping_transport: null });
+    guardarRetiro({ activo: true, direccion: "Otra Calle 456, Ciudad Ejemplo", horario: "Sábados de 9 a 13 h", indicaciones: "" });
+    const r = await modificar({ retiro_en_local: true });
+    expect(r.codigo).toBe(200);
+    expect(estado.pedido?.envio_detalle).toEqual({
+      opcion: "local",
+      retiro: { direccion: "Otra Calle 456, Ciudad Ejemplo", horario: "Sábados de 9 a 13 h", indicaciones: "" },
+      sucursal: "Otra Calle 456, Ciudad Ejemplo\nSábados de 9 a 13 h",
+      costo: 0,
+    });
+    expect(estado.pedido?.shipping_address).toBe("Retiro en el local: Otra Calle 456, Ciudad Ejemplo");
+    const correos = await correosSalidos();
+    expect(correos[0].html).toContain("<strong>Dónde:</strong> Otra Calle 456, Ciudad Ejemplo");
+    expect(correos[0].html).not.toContain("Calle de Prueba 123");
+  });
+
+  it("sin la dirección o el horario del local cargados no avisa ni cambia nada", async () => {
+    for (const valor of [null, { activo: true, direccion: RETIRO.direccion, horario: "", indicaciones: "" }, { activo: true, direccion: " ", horario: RETIRO.horario }]) {
+      guardarRetiro(valor);
+      estado.pedido = compra("pagado", conEnvio);
+      const r = await modificar({ retiro_en_local: true });
+      expect(r.codigo).toBe(409);
+      expect(r.json?.error).toBe(MENSAJE_FALTAN_DATOS_DEL_RETIRO);
+      expect(estado.pedido).toMatchObject({ status: "pagado", envio_detalle: conEnvio, shipping_address: "Calle 123, Salta, Salta, CP 4400" });
+    }
+    expect(llamadasA("tienda_descontar_stock")).toHaveLength(0);
+    expect(await correosSalidos()).toHaveLength(0);
+  });
+
+  it("una compra sin pagar, entregada o cancelada no se puede dejar lista para retirar", async () => {
+    for (const [status, parte] of [
+      ["pendiente_pago", "todavía no está paga"],
+      ["vencido", "venció sin pagarse"],
+      ["entregado", "ya figura entregada"],
+      ["cancelado", "está cancelada"],
+      ["reintegrado", "está reintegrada"],
+    ]) {
+      estado.pedido = compra(status, conEnvio);
+      const r = await modificar({ retiro_en_local: true });
+      expect(r.codigo).toBe(409);
+      expect(r.json?.error).toContain(parte);
+      expect(estado.pedido).toMatchObject({ status, envio_detalle: conEnvio });
+    }
+    expect(llamadasA("tienda_descontar_stock")).toHaveLength(0);
+    expect(await correosSalidos()).toHaveLength(0);
+  });
+
+  it("una compra que ya figuraba enviada pasa a retiro y avisa, sin volver a descontar el stock", async () => {
+    estado.pedido = compra("enviado", conEnvio, { shipping_provider: "otro", tracking_number: "TP123" });
+    const r = await modificar({ retiro_en_local: true });
+    expect(r.codigo).toBe(200);
+    expect(r.json?.data).toMatchObject({ status: "enviado", aviso: { enviado: true } });
+    expect(r.json?.data).not.toHaveProperty("mail_saliendo");
+    expect(estado.pedido).toMatchObject({ status: "enviado", tracking_number: null, shipping_provider: null });
+    expect((estado.pedido?.envio_detalle as { opcion: string }).opcion).toBe("local");
+    expect(llamadasA("tienda_descontar_stock")).toHaveLength(0);
+    expect(estado.mails).toHaveLength(1);
+    expect(estado.mails[0].subject).toBe("Tu compra ORD-0050 está lista para retirar");
+  });
+
+  it("si ya estaba lista para retirar, vuelve a avisar con la dirección y el horario de hoy", async () => {
+    estado.pedido = compra("enviado", conRetiro, { shipping_transport: null });
+    guardarRetiro({ activo: true, direccion: "Otra Calle 456, Ciudad Ejemplo", horario: "Sábados de 9 a 13 h", indicaciones: "" });
+    const r = await modificar({ retiro_en_local: true });
+    expect(r.codigo).toBe(200);
+    expect(r.json?.data).toMatchObject({ aviso: { enviado: true } });
+    expect(estado.mails).toHaveLength(1);
+    expect(estado.mails[0].html).toContain("<strong>Dónde:</strong> Otra Calle 456, Ciudad Ejemplo");
+    expect(estado.pedido?.envio_detalle).not.toHaveProperty("antes_del_retiro");
+    // Con Notificar destildado solo se guardan los datos.
+    estado.mails = [];
+    const sinCorreo = await modificar({ retiro_en_local: true, sin_aviso: true });
+    expect(sinCorreo.codigo).toBe(200);
+    expect(sinCorreo.json?.data).not.toHaveProperty("aviso");
+    expect(estado.mails).toHaveLength(0);
+  });
+
+  it("cargarle un transporte a una compra que el panel pasó a retiro la vuelve a dejar como el envío que era", async () => {
+    estado.pedido = compra("pagado", conEnvio);
+    await modificar({ retiro_en_local: true, sin_aviso: true });
+    expect((estado.pedido?.envio_detalle as { opcion: string }).opcion).toBe("local");
+    const r = await modificar({ shipping_provider: "otro", tracking_number: "TP999" });
+    expect(r.codigo).toBe(200);
+    expect(estado.pedido?.envio_detalle).toEqual(conEnvio);
+    expect(estado.pedido).toMatchObject({
+      status: "enviado",
+      shipping_address: "Calle 123, Salta, Salta, CP 4400",
+      shipping_transport: "Transporte de prueba",
+      shipping_provider: "otro",
+      tracking_number: "TP999",
+    });
+  });
+
+  it("a una compra que se hizo con retiro en el local no se le carga un transporte", async () => {
+    estado.pedido = compra("pagado", conRetiro, { shipping_address: "Retiro en el local: Calle de Prueba 123, Ciudad Ejemplo", shipping_transport: null });
+    const r = await modificar({ shipping_provider: "andreani", tracking_number: "360000000000000" });
+    expect(r.codigo).toBe(409);
+    expect(r.json?.error).toBe(MENSAJE_SE_COMPRO_CON_RETIRO);
+    expect(estado.pedido).toMatchObject({ status: "pagado", envio_detalle: conRetiro, shipping_provider: null, tracking_number: null });
+  });
+
+  it("guardar el transporte de una compra con envío sigue igual: no toca la forma de entrega", async () => {
+    estado.pedido = compra("preparando", conEnvio);
+    const r = await modificar({ shipping_provider: "otro", tracking_number: "TP123" });
+    expect(r.codigo).toBe(200);
+    expect(estado.pedido).toMatchObject({ status: "preparando", envio_detalle: conEnvio, shipping_provider: "otro", tracking_number: "TP123" });
+    expect(estado.cambios.some((c) => c.tabla === "orders" && ("envio_detalle" in c.cambio || "shipping_address" in c.cambio))).toBe(false);
+  });
+
+  it("solo lo hace el panel: ni un visitante ni un comprador", async () => {
+    estado.pedido = compra("pagado", conEnvio);
+    estado.rol = "anonymous";
+    expect((await modificar({ retiro_en_local: true })).codigo).toBe(401);
+    estado.rol = "cliente";
+    expect((await modificar({ retiro_en_local: true })).codigo).toBe(403);
+    expect(estado.pedido).toMatchObject({ status: "pagado", envio_detalle: conEnvio });
+    expect(await correosSalidos()).toHaveLength(0);
   });
 });

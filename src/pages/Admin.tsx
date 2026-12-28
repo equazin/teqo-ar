@@ -51,6 +51,7 @@ import type { PedidoDelTablero } from "@/lib/panel/ventas";
 import { useAppTheme } from "@/hooks/useAppTheme";
 import { EmailNotificationService } from "@/lib/api/emailNotifications";
 import { patchOrder } from "@/lib/api/ordersApi";
+import { obtenerEnvios } from "@/lib/api/envios";
 import { seguirMail } from "@/lib/api/mailsDelPanel";
 import { contarOpinionesParaRevisar } from "@/lib/api/opiniones";
 
@@ -103,6 +104,9 @@ interface SupabaseOrder {
   /** Qué falló en la última consulta, o el aviso de que el envío vuelve al remitente. */
   envio_consulta_error?: string | null;
   entregado_en?: string | null;
+  /** jsonb con la forma de entrega: con retiro en el local, opcion = "local" y dónde y cuándo se retira. */
+  envio_detalle?: unknown;
+  shipping_address?: string | null;
 }
 
 /** Los campos del envío que el servidor devuelve al guardar o consultar una compra: se copian sin tocar el resto. */
@@ -121,6 +125,15 @@ function camposDelEnvio(fila: unknown): Partial<SupabaseOrder> {
   if (!fila || typeof fila !== "object") return {};
   const datos = fila as Record<string, unknown>;
   return Object.fromEntries(CAMPOS_DEL_ENVIO.filter((campo) => campo in datos).map((campo) => [campo, datos[campo]])) as Partial<SupabaseOrder>;
+}
+
+/** Lo que cambia en una compra cuando pasa a retirarse en el local, o cuando vuelve a ser un envío. */
+const CAMPOS_DE_LA_ENTREGA = ["status", "envio_detalle", "shipping_address"] as const;
+
+function camposDeLaEntrega(fila: unknown): Partial<SupabaseOrder> {
+  if (!fila || typeof fila !== "object") return {};
+  const datos = fila as Record<string, unknown>;
+  return Object.fromEntries(CAMPOS_DE_LA_ENTREGA.filter((campo) => campo in datos).map((campo) => [campo, datos[campo]])) as Partial<SupabaseOrder>;
 }
 
 /**
@@ -164,6 +177,27 @@ const NOMBRE_DEL_PASO_CON_RETIRO: Record<PasoDeLaCompra["estado"], string> = { p
 
 /** La compra es con retiro en el local: no lleva transporte ni número de seguimiento. */
 const esConRetiro = (pedido: unknown): boolean => (pedido as { envio_detalle?: { opcion?: string } | null } | null)?.envio_detalle?.opcion === "local";
+
+/**
+ * La compra se hizo con envío y el panel la pasó a retiro (Logística y envío › Retiro en el local): cargándole un
+ * transporte vuelve a ser un envío. Una que se compró con retiro no tiene a dónde mandarse.
+ */
+const pasoARetiroDesdeElPanel = (pedido: unknown): boolean =>
+  Boolean((pedido as { envio_detalle?: { antes_del_retiro?: unknown } | null } | null)?.envio_detalle?.antes_del_retiro);
+
+/** En el formulario de Logística y envío, "Retiro en el local" va como un transporte más. No se guarda como transporte. */
+const TRANSPORTE_RETIRO = "retiro_local";
+
+/** La dirección y el horario del local que van en el correo: los que están cargados en Configuración › Envíos. */
+type DatosDelRetiroDelPanel = { direccion: string; horario: string; indicaciones: string } | "leyendo" | "incompleto" | "sin_dato";
+
+/** Por qué no se puede avisar el retiro de una compra, según su estado. Sin texto, se puede. */
+function sinAvisoDeRetiro(estado: string, conRetiro: boolean): string {
+  if (estado === "pagado" || estado === "preparando" || estado === "enviado") return "";
+  if (estado === "pendiente_pago") return "La compra todavía no está paga: se puede avisar cuando el pago esté acreditado.";
+  if (estado === "entregado") return conRetiro ? "Esta compra ya figura retirada." : "Esta compra ya figura entregada.";
+  return "Esta compra no se puede dejar lista para retirar.";
+}
 
 /** Las compras de la tienda se guardan en pesos: se muestran en pesos, sin pasar por el dólar del panel. */
 const formatPesosDeLaTienda = (monto: number) =>
@@ -496,6 +530,7 @@ const Admin = () => {
   const [shippingProvider, setShippingProvider] = useState("");
   const [trackingNumber,   setTrackingNumber]   = useState("");
   const [notifyByEmail,    setNotifyByEmail]    = useState(true);
+  const [datosDelRetiro,   setDatosDelRetiro]   = useState<DatosDelRetiroDelPanel>("leyendo");
   const [savingLogistics,  setSavingLogistics]  = useState(false);
   const [cambiandoPaso,    setCambiandoPaso]    = useState(false);
   /** Hay una consulta a Andreani en curso: mientras tanto no se guarda el envío, para que no se crucen. */
@@ -1005,7 +1040,7 @@ const Admin = () => {
   // seguimiento guardados. Un cambio de estado o del seguimiento de Andreani no lo toca: así no se pisa lo que se
   // esté escribiendo.
   const idDelDetalle = selectedOrder ? String(selectedOrder.id) : null;
-  const transporteGuardado = selectedOrder?.shipping_provider || "";
+  const transporteGuardado = selectedOrder?.origen === "tienda" && esConRetiro(selectedOrder) ? TRANSPORTE_RETIRO : selectedOrder?.shipping_provider || "";
   const seguimientoGuardado = selectedOrder?.tracking_number || "";
   useEffect(() => {
     if (idDelDetalle === null) return;
@@ -1023,7 +1058,36 @@ const Admin = () => {
   // como enviada. El mail que recibe el comprador es el de "en camino", que ya trae el seguimiento.
   const conRetiro = selectedOrder?.origen === "tienda" && esConRetiro(selectedOrder);
   const pasosDeLaCompra = selectedOrder?.origen === "tienda" ? ((conRetiro ? PASOS_CON_RETIRO : PASOS_DE_LA_TIENDA)[selectedOrder.status] ?? []) : [];
-  const seMarcaEnviadaAlGuardar = pasosDeLaCompra.includes(PASO_ENVIADO) && trackingNumber.trim() !== "";
+  // En el formulario está elegido "Retiro en el local": el botón avisa que ya se puede pasar a retirar.
+  const eligeRetiro = selectedOrder?.origen === "tienda" && shippingProvider === TRANSPORTE_RETIRO;
+  // Una compra que se hizo con retiro no tiene dirección a la que mandarla: el transporte no se cambia.
+  const compradaConRetiro = conRetiro && !pasoARetiroDesdeElPanel(selectedOrder);
+  const motivoSinAvisoDeRetiro = eligeRetiro && selectedOrder ? sinAvisoDeRetiro(selectedOrder.status, Boolean(conRetiro)) : "";
+  const seMarcaEnviadaAlGuardar = !eligeRetiro && pasosDeLaCompra.includes(PASO_ENVIADO) && trackingNumber.trim() !== "";
+  // Los pasos que se ofrecen como botón. Con un seguimiento escrito, "enviada" ya la marca el botón de guardar; con
+  // "Retiro en el local" elegido, ese botón es el que avisa que ya se puede pasar a retirar.
+  const pasosQueSeOfrecen = pasosDeLaCompra.filter((paso) => !(paso === PASO_ENVIADO && seMarcaEnviadaAlGuardar) && !(eligeRetiro && paso.estado === "enviado"));
+
+  // Con "Retiro en el local" elegido se leen la dirección y el horario del local, para mostrar lo que va en el correo.
+  useEffect(() => {
+    if (!eligeRetiro) return;
+    let vigente = true;
+    setDatosDelRetiro("leyendo");
+    obtenerEnvios()
+      .then((envios) => {
+        if (!vigente) return;
+        const direccion = envios.retiro?.direccion?.trim() ?? "";
+        const horario = envios.retiro?.horario?.trim() ?? "";
+        setDatosDelRetiro(direccion && horario ? { direccion, horario, indicaciones: envios.retiro?.indicaciones?.trim() ?? "" } : "incompleto");
+      })
+      // Sin poder leerlos (otro rol, sin conexión) el aviso se puede pedir igual: el servidor los vuelve a mirar.
+      .catch(() => {
+        if (vigente) setDatosDelRetiro("sin_dato");
+      });
+    return () => {
+      vigente = false;
+    };
+  }, [eligeRetiro, idDelDetalle]);
 
   /**
    * Compras de la tienda: pasa la compra al paso que se pide. El servidor valida el paso, descuenta el stock al
@@ -1035,7 +1099,7 @@ const Admin = () => {
     const envio =
       estado === "enviado" && !conRetiro
         ? {
-            ...(shippingProvider ? { shipping_provider: shippingProvider } : {}),
+            ...(shippingProvider && shippingProvider !== TRANSPORTE_RETIRO ? { shipping_provider: shippingProvider } : {}),
             ...(trackingNumber.trim() ? { tracking_number: trackingNumber.trim() } : {}),
           }
         : {};
@@ -1064,8 +1128,46 @@ const Admin = () => {
     }
   }
 
+  /**
+   * Logística y envío › Retiro en el local: deja la compra lista para retirar y le avisa al comprador por correo, con
+   * la dirección y el horario del local. Sirve también para una compra que se hizo con envío y se acordó retirar.
+   */
+  async function handleAvisarRetiro() {
+    if (!selectedOrder || savingLogistics) return;
+    const idDelPedido = selectedOrder.id;
+    const yaEstabaLista = selectedOrder.status === "enviado" && conRetiro;
+    const pregunta = !conRetiro
+      ? "Esta compra se hizo con envío. ¿La dejás para retirar en el local? Deja de llevar transporte y seguimiento."
+      : yaEstabaLista
+        ? "Esta compra ya está lista para retirar. ¿Guardás en ella la dirección y el horario de hoy?"
+        : "¿Marcar la compra como lista para retirar?";
+    const sobreElCorreo = notifyByEmail ? " El comprador recibe el correo para pasar a retirar, con la dirección y el horario del local." : " No se le manda correo al comprador.";
+    if (!confirm(`${pregunta}${sobreElCorreo}`)) return;
+    setSavingLogistics(true);
+    try {
+      const guardado = await patchOrder({ id: idDelPedido, retiro_en_local: true, sin_aviso: !notifyByEmail });
+      mezclarEnLaCompra(idDelPedido, { shipping_provider: "", tracking_number: "", ...camposDelEnvio(guardado), ...camposDeLaEntrega(guardado) });
+      if (guardado.mail_saliendo) {
+        // El correo sale después de responder: el panel no espera al servidor de correo y avisa cómo terminó.
+        toast.success("La compra quedó lista para retirar. El correo al comprador está saliendo.");
+        void seguirMail(idDelPedido, guardado.mail_saliendo, selectedOrder.order_number ?? `#${String(idDelPedido).slice(-8)}`);
+      } else if (guardado.aviso) {
+        if ("motivo" in guardado.aviso) alert(`Guardado, pero el correo no salió: ${guardado.aviso.motivo}`);
+        else toast.success("Le mandamos al comprador el correo para pasar a retirar.");
+      } else {
+        toast.success(yaEstabaLista ? "Quedaron guardados los datos del retiro." : "La compra quedó lista para retirar.");
+      }
+    } catch (err) {
+      logger.error("Error al avisar el retiro en el local:", err);
+      alert("No se pudo avisar el retiro: " + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setSavingLogistics(false);
+    }
+  }
+
   async function handleSaveLogistics() {
     if (!selectedOrder) return;
+    if (eligeRetiro) return handleAvisarRetiro();
     setSavingLogistics(true);
     try {
       if (seMarcaEnviadaAlGuardar) {
@@ -1109,7 +1211,7 @@ const Admin = () => {
 
       // El detalle y la lista toman lo que guardó el servidor: con Andreani, el número limpio, el link y el
       // seguimiento anterior borrado si cambió el número.
-      mezclarEnLaCompra(selectedOrder.id, { shipping_provider: shippingProvider, tracking_number: trackingNumber, ...camposDelEnvio(guardado) });
+      mezclarEnLaCompra(selectedOrder.id, { shipping_provider: shippingProvider, tracking_number: trackingNumber, ...camposDelEnvio(guardado), ...camposDeLaEntrega(guardado) });
     } catch (err) {
        logger.error("Error saving logistics:", err);
        alert("No se pudo guardar el envío: " + (err instanceof Error ? err.message : String(err)));
@@ -2806,21 +2908,16 @@ async function handleCreateSeller() {
                 <div className={`mb-5 p-4 rounded-xl border ${dk("bg-[#0d0d0d] border-[#1a1a1a]", "bg-[#f9f9f9] border-[#e5e5e5]")}`}>
                   <div className="flex items-center gap-2 mb-3">
                     <Truck size={14} className="text-[#2D9F6A]" />
-                    <h4 className={`text-xs font-bold uppercase tracking-widest ${dk("text-gray-300", "text-[#171717]")}`}>{conRetiro ? "Retiro en el local" : "Logística y Envío"}</h4>
+                    <h4 className={`text-xs font-bold uppercase tracking-widest ${dk("text-gray-300", "text-[#171717]")}`}>Logística y Envío</h4>
                   </div>
-                  {conRetiro && (
-                    <p className={`mb-3 px-1 text-xs ${dk("text-gray-400", "text-gray-600")}`}>
-                      Esta compra se retira en el local: no lleva transporte ni número de seguimiento. Cuando esté preparada, marcala como lista para
-                      retirar y al comprador le llega el aviso para pasar a buscarla.
-                    </p>
-                  )}
-                  <div className={`grid grid-cols-2 gap-3 mb-3 ${conRetiro ? "hidden" : ""}`}>
+                  <div className="grid grid-cols-2 gap-3 mb-3">
                     <div>
                       <label className="block text-[10px] text-gray-500 uppercase font-bold mb-1 ml-1">Transporte</label>
                       <select 
                         value={shippingProvider}
                         onChange={(e) => setShippingProvider(e.target.value)}
-                        className={`w-full rounded-lg border px-3 py-2 text-xs outline-none ${dk("bg-[#111] border-[#2a2a2a] text-white", "bg-white border-[#d4d4d4] text-[#171717]")}`}
+                        disabled={Boolean(compradaConRetiro)}
+                        className={`w-full rounded-lg border px-3 py-2 text-xs outline-none disabled:opacity-70 ${dk("bg-[#111] border-[#2a2a2a] text-white", "bg-white border-[#d4d4d4] text-[#171717]")}`}
                       >
                         {/* Los valores son los que acepta la base (orders_shipping_provider_check): con otros, guardar fallaba. */}
                         <option value="">Seleccionar...</option>
@@ -2829,18 +2926,58 @@ async function handleCreateSeller() {
                         <option value="entregar">Entregar</option>
                         <option value="otro">Otro transporte</option>
                         <option value="propio">Logística propia</option>
+                        {/* No es un transporte de la base: con esto elegido, el botón avisa que ya se puede pasar a retirar. */}
+                        {selectedOrder.origen === "tienda" && <option value={TRANSPORTE_RETIRO}>Retiro en el local</option>}
                       </select>
                     </div>
                     <div>
                       <label className="block text-[10px] text-gray-500 uppercase font-bold mb-1 ml-1">Guía / Tracking</label>
                       <input 
-                        value={trackingNumber}
+                        value={eligeRetiro ? "" : trackingNumber}
                         onChange={(e) => setTrackingNumber(e.target.value)}
-                        placeholder="Nro de seguimiento"
-                        className={`w-full rounded-lg border px-3 py-2 text-xs outline-none ${dk("bg-[#111] border-[#2a2a2a] text-white", "bg-white border-[#d4d4d4] text-[#171717]")}`}
+                        disabled={Boolean(eligeRetiro)}
+                        placeholder={eligeRetiro ? "No lleva seguimiento" : "Nro de seguimiento"}
+                        className={`w-full rounded-lg border px-3 py-2 text-xs outline-none disabled:opacity-70 ${dk("bg-[#111] border-[#2a2a2a] text-white", "bg-white border-[#d4d4d4] text-[#171717]")}`}
                       />
                     </div>
                   </div>
+
+                  {/* Retiro en el local: lo que le llega por correo al comprador cuando ya puede pasar a retirar. */}
+                  {eligeRetiro && (
+                    <div className={`mb-3 space-y-1 rounded-lg border px-3 py-2 text-xs ${dk("border-[#2a2a2a] bg-[#111] text-gray-300", "border-[#d4d4d4] bg-white text-[#171717]")}`}>
+                      <p className="font-bold">Correo para avisar que ya puede retirar</p>
+                      {motivoSinAvisoDeRetiro ? (
+                        <p className={dk("text-amber-400", "text-amber-700")}>{motivoSinAvisoDeRetiro}</p>
+                      ) : datosDelRetiro === "leyendo" ? (
+                        <p className={dk("text-gray-400", "text-gray-600")}>Leyendo la dirección y el horario del local...</p>
+                      ) : datosDelRetiro === "incompleto" ? (
+                        <p className={dk("text-amber-400", "text-amber-700")}>
+                          Falta cargar la dirección y el horario del local en Configuración › Envíos, en la tarjeta Retiro en el local. Sin eso no se puede avisar.
+                        </p>
+                      ) : datosDelRetiro === "sin_dato" ? (
+                        <p className={dk("text-gray-400", "text-gray-600")}>
+                          Le dice que su pedido está preparado y listo, con la dirección y el horario del local cargados en Configuración › Envíos.
+                        </p>
+                      ) : (
+                        <>
+                          <p className={dk("text-gray-400", "text-gray-600")}>Le dice que su pedido está preparado y listo, y que ya puede pasar a retirarlo.</p>
+                          <p>
+                            <span className="font-bold">Dónde:</span> {datosDelRetiro.direccion}
+                          </p>
+                          <p>
+                            <span className="font-bold">Cuándo:</span> {datosDelRetiro.horario}
+                          </p>
+                          {datosDelRetiro.indicaciones && <p>{datosDelRetiro.indicaciones}</p>}
+                          <p className={dk("text-gray-500", "text-gray-500")}>La dirección y el horario se cambian en Configuración › Envíos.</p>
+                        </>
+                      )}
+                      {!conRetiro && !motivoSinAvisoDeRetiro && (
+                        <p className={dk("text-gray-500", "text-gray-500")}>
+                          Esta compra se hizo con envío: al avisar, pasa a retirarse en el local y deja de llevar transporte y seguimiento.
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {/* Compras de la tienda con Andreani y número guardados: lo que informa Andreani. Se ve solo con eso guardado. */}
                   <SeguimientoAndreani
@@ -2876,10 +3013,25 @@ async function handleCreateSeller() {
 
                   <button 
                     onClick={handleSaveLogistics}
-                    disabled={savingLogistics || cambiandoPaso || consultandoAndreani}
-                    className={`${conRetiro ? "hidden " : ""}w-full bg-[#2D9F6A] hover:bg-[#25835A] disabled:opacity-50 text-white rounded-lg py-2 text-[11px] font-bold uppercase tracking-widest transition shadow-lg shadow-[#2D9F6A]/10`}
+                    disabled={
+                      savingLogistics ||
+                      cambiandoPaso ||
+                      consultandoAndreani ||
+                      (Boolean(eligeRetiro) && (motivoSinAvisoDeRetiro !== "" || datosDelRetiro === "leyendo" || datosDelRetiro === "incompleto"))
+                    }
+                    className="w-full bg-[#2D9F6A] hover:bg-[#25835A] disabled:opacity-50 text-white rounded-lg py-2 text-[11px] font-bold uppercase tracking-widest transition shadow-lg shadow-[#2D9F6A]/10"
                   >
-                    {savingLogistics ? "Guardando..." : seMarcaEnviadaAlGuardar ? "Guardar y marcar como enviada" : "Actualizar Información de Envío"}
+                    {savingLogistics
+                      ? "Guardando..."
+                      : eligeRetiro
+                        ? notifyByEmail
+                          ? "Avisar que ya puede retirar"
+                          : conRetiro && selectedOrder.status === "enviado"
+                            ? "Guardar los datos del retiro"
+                            : "Marcar como lista para retirar"
+                        : seMarcaEnviadaAlGuardar
+                          ? "Guardar y marcar como enviada"
+                          : "Actualizar Información de Envío"}
                   </button>
 
                   <button 
@@ -2911,23 +3063,21 @@ async function handleCreateSeller() {
                     Reenviar Email (Estado Actual)
                   </button>
 
-                  {/* Compras de la tienda: los pasos que siguen. Con un seguimiento escrito, "enviada" ya la marca el botón de arriba. */}
-                  {pasosDeLaCompra.filter((paso) => !(paso === PASO_ENVIADO && seMarcaEnviadaAlGuardar)).length > 0 && (
+                  {/* Compras de la tienda: los pasos que siguen. Con un seguimiento escrito o con "Retiro en el local" elegido, ese paso lo da el botón de arriba. */}
+                  {pasosQueSeOfrecen.length > 0 && (
                     <div className={`mt-3 border-t pt-3 ${dk("border-[#1a1a1a]", "border-[#e5e5e5]")}`}>
                       <p className={`mb-2 px-1 text-[10px] font-bold uppercase tracking-wider ${dk("text-gray-400", "text-gray-600")}`}>Estado de la compra</p>
                       <div className="flex flex-wrap gap-2">
-                        {pasosDeLaCompra
-                          .filter((paso) => !(paso === PASO_ENVIADO && seMarcaEnviadaAlGuardar))
-                          .map((paso) => (
-                            <button
-                              key={paso.estado}
-                              onClick={() => void handlePasoDeLaCompra(paso)}
-                              disabled={cambiandoPaso || savingLogistics}
-                              className={`flex-1 border rounded-lg px-3 py-2 text-[11px] font-bold uppercase tracking-widest transition disabled:opacity-50 ${dk("border-[#1a1a1a] text-gray-300 hover:bg-[#1a1a1a] hover:text-white", "border-[#e5e5e5] text-gray-600 hover:bg-[#f5f5f5] hover:text-[#171717]")}`}
-                            >
-                              {cambiandoPaso ? "Guardando..." : paso.texto}
-                            </button>
-                          ))}
+                        {pasosQueSeOfrecen.map((paso) => (
+                          <button
+                            key={paso.estado}
+                            onClick={() => void handlePasoDeLaCompra(paso)}
+                            disabled={cambiandoPaso || savingLogistics}
+                            className={`flex-1 border rounded-lg px-3 py-2 text-[11px] font-bold uppercase tracking-widest transition disabled:opacity-50 ${dk("border-[#1a1a1a] text-gray-300 hover:bg-[#1a1a1a] hover:text-white", "border-[#e5e5e5] text-gray-600 hover:bg-[#f5f5f5] hover:text-[#171717]")}`}
+                          >
+                            {cambiandoPaso ? "Guardando..." : paso.texto}
+                          </button>
+                        ))}
                       </div>
                     </div>
                   )}

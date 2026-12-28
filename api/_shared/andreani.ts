@@ -86,7 +86,7 @@ const numeroSegun = (proveedor: string, texto: string | null | undefined): strin
 
 const NOMBRE_DEL_TRANSPORTE: Record<string, string> = { andreani: "Andreani", oca: "OCA", entregar: "Entregar" };
 
-const SEGUIMIENTO_EN_BLANCO = {
+export const SEGUIMIENTO_EN_BLANCO = {
   envio_estado: null,
   envio_estado_en: null,
   envio_movimientos: null,

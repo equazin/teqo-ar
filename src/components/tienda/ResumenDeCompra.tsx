@@ -69,7 +69,8 @@ export function ResumenDeCompra({ pedido }: { pedido: PedidoPublico }) {
             <span className="tabular-nums">{formatearPesos(pedido.subtotal ?? pedido.total)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-muted-foreground">{retira ? "Retiro en el local" : "Envío"}</span>
+            {/* Una compra que se hizo con envío y al final se retira conserva lo que se pagó de envío. */}
+            <span className="text-muted-foreground">{retira && envio === 0 ? "Retiro en el local" : "Envío"}</span>
             <span className="tabular-nums">{envio > 0 ? formatearPesos(envio) : "Sin cargo"}</span>
           </div>
           {descuento > 0 && (
