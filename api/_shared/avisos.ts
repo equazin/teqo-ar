@@ -526,3 +526,34 @@ async function avisarAlAdmin(pedido: PedidoParaAvisar, base: string): Promise<vo
     console.error("[avisos] admin", pedido.id, e instanceof Error ? e.message : e);
   }
 }
+
+/**
+ * Al admin, cuando quien compró carga el comprobante de su transferencia: hay que revisarlo y, si la plata entró,
+ * confirmar el pago en el panel. La compra sigue pendiente hasta entonces. Nunca tira.
+ */
+export async function avisarAlAdminDelComprobante(pedido: {
+  id: number;
+  order_number: string;
+  total: number;
+  comprador_nombre: string | null;
+  comprador_email: string | null;
+}): Promise<void> {
+  try {
+    const pesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 }).format(Number(pedido.total));
+    await createMailerTransport().sendMail({
+      from: `"Teqo" <${getDefaultFromEmail()}>`,
+      to: process.env.ADMIN_EMAIL?.trim() || getDefaultFromEmail(),
+      subject: sanitizeHeaderText(`Comprobante para revisar: ${pedido.order_number} por ${pesos}`, "Comprobante para revisar"),
+      text: [
+        `Cargaron el comprobante de transferencia de la compra ${pedido.order_number}, por ${pesos}.`,
+        "",
+        `Comprador: ${pedido.comprador_nombre ?? "sin nombre"} (${pedido.comprador_email ?? "sin email"})`,
+        "",
+        `Lo ves en el panel, en Pedidos, dentro del resumen de la compra: ${sitioPublico()}/admin`,
+        "Si la plata entró a la cuenta, marcá la compra como pagada ahí mismo. Hasta entonces sigue pendiente de pago.",
+      ].join("\n"),
+    });
+  } catch (e: unknown) {
+    console.error("[avisos] comprobante", pedido.id, e instanceof Error ? e.message : e);
+  }
+}

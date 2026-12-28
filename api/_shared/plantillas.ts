@@ -140,7 +140,7 @@ export function compraRecibidaHTML(params: {
     </table>
     ${nota("Todos los precios son finales, con IVA incluido.")}
     ${boton(params.enlace, "Ver mi compra y pagar")}
-    ${nota("Con ese enlace vas a poder ver el estado del pedido y pagarlo. Si tenés dudas, respondé este email.")}`;
+    ${nota("Con ese enlace vas a poder ver el estado del pedido y pagarlo. Si pagás por transferencia, ahí mismo cargás el comprobante. Si tenés dudas, respondé este email.")}`;
   return base("Recibimos tu compra", cuerpo);
 }
 
@@ -154,7 +154,7 @@ export function faltaPagarHTML(params: { numero: string; nombre: string; total: 
     ${boton(params.enlace, porTransferencia ? "Ver los datos para transferir" : "Pagar mi compra")}
     ${nota(
       porTransferencia
-        ? "Si ya transferiste, no vuelvas a transferir: respondé este email con el comprobante y lo confirmamos. Si tuviste algún problema, escribinos por acá y te ayudamos."
+        ? "Si ya transferiste, no vuelvas a transferir: cargá el comprobante en la página de tu compra, con el botón de arriba, o respondé este email con el comprobante, y lo confirmamos. Si tuviste algún problema, escribinos por acá y te ayudamos."
         : "Si ya pagaste, no vuelvas a pagar: cuando se acredite te avisamos por email. Si tuviste algún problema con el pago, respondé este email y te ayudamos.",
     )}`;
   return base("Falta el pago de tu compra", cuerpo);

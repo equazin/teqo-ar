@@ -5,6 +5,9 @@ import { leerCostosDelPedido } from "@/lib/api/costosDelPedido";
 import { supabase } from "@/lib/supabase";
 import { esFecha, fechaLarga, hoyEnArgentina } from "@/lib/tienda/preventa";
 import { IVA_GENERAL, costoDeLaLinea, costoDelEnvio, cuentasDelPedido, esDeMercadoPago, type CostosReales, type DetalleDelEnvio, type LineaDeLaTienda } from "@/lib/panel/cuentasDelPedido";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import type { MailAlComprador } from "@/lib/api/mailsDelPanel";
+import { ComprobanteDelPedido } from "./ComprobanteDelPedido";
 import { EditarCostosDelPedido } from "./EditarCostosDelPedido";
 
 /**
@@ -61,7 +64,14 @@ const pesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS
 const fmt = (n: number) => pesos.format(Math.round(n));
 const porcentaje = new Intl.NumberFormat("es-AR", { maximumFractionDigits: 1 });
 
-export function PedidoDeLaTienda({ pedido }: { pedido: PedidoDeLaTiendaFila }) {
+export function PedidoDeLaTienda({
+  pedido,
+  alAcreditarElPago,
+}: {
+  pedido: PedidoDeLaTiendaFila;
+  /** Se confirmó la transferencia desde el resumen: la compra quedó pagada. Lleva el mail que le está saliendo al comprador. */
+  alAcreditarElPago?: (mail?: MailAlComprador) => void;
+}) {
   const [pago, setPago] = useState<PagoDelPedido | null>(null);
   const [proveedores, setProveedores] = useState<Map<number, string>>(new Map());
   const [error, setError] = useState<string | null>(null);
@@ -112,7 +122,7 @@ export function PedidoDeLaTienda({ pedido }: { pedido: PedidoDeLaTiendaFila }) {
     return () => {
       cancelado = true;
     };
-  }, [pedido.id, lineas]);
+  }, [pedido.id, pedido.status, lineas]);
 
   useEffect(() => {
     let cancelado = false;
@@ -189,6 +199,11 @@ export function PedidoDeLaTienda({ pedido }: { pedido: PedidoDeLaTiendaFila }) {
           {pedido.envio_detalle?.transporte && <p className="text-muted-foreground">Transporte: {pedido.envio_detalle.transporte}</p>}
         </div>
       </div>
+
+      {/* El comprobante de la transferencia y el botón para dejarla pagada. Aparte del resto: si esto falla, el resumen se sigue viendo. */}
+      <ErrorBoundary key={String(pedido.id)} fallback={<></>}>
+        <ComprobanteDelPedido pedido={pedido} alAcreditar={alAcreditarElPago} />
+      </ErrorBoundary>
 
       <div className="overflow-x-auto">
         <table className="w-full text-xs">

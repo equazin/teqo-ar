@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { ComprobanteDeTransferencia } from "@/components/tienda/ComprobanteDeTransferencia";
 import { Tienda } from "@/components/tienda/Tienda";
 import { NoEncontrado } from "@/components/tienda/NoEncontrado";
 import { EstadoDelEnvio } from "@/components/tienda/EstadoDelEnvio";
@@ -261,9 +263,15 @@ export default function Compra() {
           <div className={CAJA_DE_AVISO}>
             {esCobroEnLinea(pedido.medio_pago)
               ? "Venció el plazo para pagar y liberamos el stock. Si lo seguís queriendo, hacé la compra de nuevo. Si ya pagaste, no vuelvas a pagar: respondé el email de la compra y lo revisamos."
-              : "Venció el plazo para pagar y liberamos el stock. Si ya transferiste, respondé el email de la compra con el comprobante y lo revisamos."}
+              : "Venció el plazo para pagar y liberamos el stock. Si ya transferiste, cargá el comprobante acá abajo y lo revisamos."}
             <ArmarDeNuevo pedido={pedido} />
           </div>
+        )}
+        {/* El comprobante de la transferencia. Aparte del resto: si esto falla, los datos para transferir se siguen viendo. */}
+        {pedido.medio_pago === "transferencia" && (pedido.estado === "pendiente_pago" || pedido.estado === "vencido") && (
+          <ErrorBoundary fallback={<></>}>
+            <ComprobanteDeTransferencia pedidoId={pedido.id} token={token} />
+          </ErrorBoundary>
         )}
         {/* Reintegrada: la compra no llegó a salir, se canceló y la plata ya volvió (por ejemplo, el proveedor se quedó sin stock). */}
         {pedido.estado === "reintegrado" && (

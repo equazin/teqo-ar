@@ -29,3 +29,19 @@ export interface DatosDeTransferencia {
 export function datosDeTransferencia(id: number, token: string): Promise<DatosDeTransferencia> {
   return pedir<DatosDeTransferencia>(`transferencia&id=${id}&token=${encodeURIComponent(token)}`);
 }
+
+/** Lo que sabe la página de la compra de los comprobantes de transferencia: cuándo se cargó cada uno, nunca el archivo. */
+export interface ComprobantesDeLaCompra {
+  comprobantes: Array<{ cargado_en: string }>;
+  se_puede_cargar: boolean;
+  quedan: number;
+}
+
+export function comprobantesCargados(id: number, token: string): Promise<ComprobantesDeLaCompra> {
+  return pedir<ComprobantesDeLaCompra>(`comprobante-transferencia&id=${id}&token=${encodeURIComponent(token)}`);
+}
+
+/** Carga el comprobante de la transferencia. `archivo` va en base64: lo arma prepararComprobante. */
+export function cargarComprobante(id: number, token: string, archivo: string): Promise<ComprobantesDeLaCompra> {
+  return pedir<ComprobantesDeLaCompra>("comprobante-transferencia", { method: "POST", body: JSON.stringify({ id, token, archivo }) });
+}

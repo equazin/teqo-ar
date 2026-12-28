@@ -1,10 +1,11 @@
+import { randomBytes } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 import { fail, methodNotAllowed, ok } from "../_shared/http.js";
 import { configuracionDeMercadoPago, crearPreferencia, firmaValida, obtenerPago, reintegrar as reintegrarEnMercadoPago } from "../_shared/mercadopago.js";
 import { getRoleFromRequest } from "../_shared/roles.js";
 import { getSupabaseAdmin, getSupabaseClient } from "../_shared/supabaseServer.js";
-import { avisarAlComprador, avisarDespues, esTipoDeAviso, estadoDelMail } from "../_shared/avisos.js";
+import { avisarAlAdminDelComprobante, avisarAlComprador, avisarDespues, esTipoDeAviso, estadoDelMail } from "../_shared/avisos.js";
 import { cobroEnLinea, codigoDelAviso, codigoDelAvisoValido, medioConfigurado, type CobroEnLinea } from "../_shared/cobros.js";
 import { cuotasDeLaPreferencia, esDeMercadoPago, MEDIOS_DE_LA_TIENDA, NOMBRE_DEL_PROVEEDOR, proveedorDelMedio, type ProveedorDePago } from "../_shared/medios.js";
 import { listarCompradores } from "./compradores.js";
@@ -188,6 +189,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return await avisoDeCobro(req, res);
       case "transferencia":
         return await transferencia(req, res);
+      case "comprobante-transferencia":
+        return await comprobanteDeTransferencia(req, res);
+      case "revisar-comprobante":
+        return await revisarComprobante(req, res);
       case "lista":
         return await lista(req, res);
       case "validar":
@@ -750,6 +755,145 @@ async function avisoDeCobro(req: VercelRequest, res: VercelResponse) {
     .insert({ proveedor: cobro.id, id_externo: claveDelAviso, cuerpo: { pago: fila.id, referencia: fila.referencia, estado: estado.estado, detalle: estado.detalle }, resultado });
   if (errorAviso && !/duplicate|unique/i.test(errorAviso.message)) throw new Error(errorAviso.message);
   return ok(res, { resultado });
+}
+
+// ── Comprobante de transferencia ────────────────────────────────────────────
+// Quien compra con transferencia puede cargar el comprobante desde la página de su compra, con el mismo enlace que le
+// da acceso a ella. El archivo queda en un depósito privado, sin dirección pública: el panel lo ve con un enlace que
+// vence. Cargar un comprobante NO cambia el estado de la compra: paga queda solo cuando un administrador confirma la
+// transferencia (validar), después de ver que la plata entró a la cuenta.
+const DEPOSITO_DE_COMPROBANTES = "payment-proofs";
+const PESO_MAXIMO_DEL_COMPROBANTE = 3 * 1024 * 1024;
+const COMPROBANTES_POR_COMPRA = 3;
+const ESPERAN_EL_PAGO = ["pendiente_pago", "vencido"];
+const TIPO_POR_EXTENSION: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", pdf: "application/pdf" };
+/** Los nombres los pone el servidor: el momento de la carga, unas letras al azar y la extensión. */
+const NOMBRE_DE_COMPROBANTE = /^(\d{13})-[0-9a-f]{8}\.(jpg|png|webp|pdf)$/;
+const MENSAJE_DEL_TIPO = "Cargá una foto o una captura de pantalla (JPG, PNG o WebP) o el PDF del comprobante.";
+const MENSAJE_DEL_PESO = "El archivo pesa más de 3 MB. Probá con una captura de pantalla del comprobante.";
+
+/** La carpeta de una compra en el depósito. El número va con ceros adelante: el orden por nombre es el de las compras. */
+const carpetaDeComprobantes = (orderId: number): string => `tienda/${String(orderId).padStart(10, "0")}`;
+
+/** El tipo sale de los primeros bytes del archivo, nunca de lo que declara quien lo sube. */
+function extensionDelComprobante(contenido: Buffer): string | null {
+  const comienzo = contenido.subarray(0, 12).toString("latin1");
+  if (comienzo.startsWith("\xff\xd8\xff")) return "jpg";
+  if (comienzo.startsWith("\x89PNG\r\n\x1a\n")) return "png";
+  if (comienzo.startsWith("RIFF") && comienzo.slice(8, 12) === "WEBP") return "webp";
+  if (comienzo.startsWith("%PDF-")) return "pdf";
+  return null;
+}
+
+interface ComprobanteGuardado {
+  nombre: string;
+  tipo: string;
+  peso: number | null;
+  cargado_en: string;
+}
+
+/** Los comprobantes que tiene cargados una compra, del primero al último. */
+async function comprobantesDe(orderId: number): Promise<ComprobanteGuardado[]> {
+  const { data, error } = await getSupabaseAdmin()
+    .storage.from(DEPOSITO_DE_COMPROBANTES)
+    .list(carpetaDeComprobantes(orderId), { limit: 20, sortBy: { column: "name", order: "asc" } });
+  if (error) throw new Error(error.message);
+  const guardados: ComprobanteGuardado[] = [];
+  for (const archivo of data ?? []) {
+    const partes = NOMBRE_DE_COMPROBANTE.exec(archivo.name);
+    if (!partes) continue;
+    const peso = Number((archivo.metadata as { size?: unknown } | null)?.size);
+    guardados.push({
+      nombre: archivo.name,
+      tipo: TIPO_POR_EXTENSION[partes[2]],
+      peso: Number.isFinite(peso) ? peso : null,
+      cargado_en: new Date(Number(partes[1])).toISOString(),
+    });
+  }
+  return guardados;
+}
+
+/** Lo que ve quien compró: cuándo cargó cada comprobante y si todavía puede cargar otro. Nunca el archivo. */
+function comprobantesParaElComprador(pedido: PedidoParaPagar, guardados: ComprobanteGuardado[]) {
+  const quedan = Math.max(0, COMPROBANTES_POR_COMPRA - guardados.length);
+  const esperaElPago = pedido.payment_method === "transferencia" && ESPERAN_EL_PAGO.includes(pedido.status);
+  return { comprobantes: guardados.map((c) => ({ cargado_en: c.cargado_en })), se_puede_cargar: esperaElPago && quedan > 0, quedan };
+}
+
+async function comprobanteDeTransferencia(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== "GET" && req.method !== "POST") return methodNotAllowed(res, ["GET", "POST"]);
+  const entrada = (req.method === "POST" ? (req.body ?? {}) : req.query) as Record<string, unknown>;
+  let pedido: PedidoParaPagar;
+  try {
+    pedido = await pedidoConToken(entrada.id, entrada.token);
+  } catch (e: unknown) {
+    return fail(res, e instanceof Error ? e.message : "La compra no es válida.", 404);
+  }
+  const porTransferencia = pedido.payment_method === "transferencia";
+  if (req.method === "GET") return ok(res, comprobantesParaElComprador(pedido, porTransferencia ? await comprobantesDe(pedido.id) : []));
+
+  if (!porTransferencia) return fail(res, "Esta compra no se paga por transferencia.", 409);
+  if (!ESPERAN_EL_PAGO.includes(pedido.status)) {
+    const cancelada = pedido.status === "cancelado" || pedido.status === "reintegrado";
+    return fail(res, cancelada ? "Esta compra está cancelada: no se le puede cargar un comprobante." : "Esta compra ya figura paga: no hace falta cargar el comprobante.", 409);
+  }
+  if (excedeLaTasa(`comprobante|${ipDe(req)}`, 6)) return fail(res, "Demasiados intentos seguidos. Esperá un minuto.", 429);
+
+  const crudo = entrada.archivo;
+  if (typeof crudo !== "string" || crudo === "") return fail(res, MENSAJE_DEL_TIPO);
+  // En base64 el archivo ocupa un tercio más: pasado este largo ya supera el máximo y ni se decodifica.
+  if (crudo.length > 4_200_000) return fail(res, MENSAJE_DEL_PESO, 413);
+  const contenido = Buffer.from(crudo.replace(/^data:[^;,]*;base64,/, ""), "base64");
+  if (contenido.length === 0) return fail(res, MENSAJE_DEL_TIPO);
+  if (contenido.length > PESO_MAXIMO_DEL_COMPROBANTE) return fail(res, MENSAJE_DEL_PESO, 413);
+  const extension = extensionDelComprobante(contenido);
+  if (!extension) return fail(res, MENSAJE_DEL_TIPO);
+
+  const guardados = await comprobantesDe(pedido.id);
+  if (guardados.length >= COMPROBANTES_POR_COMPRA) {
+    return fail(res, `Ya cargaste ${COMPROBANTES_POR_COMPRA} comprobantes en esta compra. Si necesitás mandar otro, respondé el email de la compra.`, 409);
+  }
+  const nombre = `${Date.now()}-${randomBytes(4).toString("hex")}.${extension}`;
+  const tipo = TIPO_POR_EXTENSION[extension];
+  const { error } = await getSupabaseAdmin()
+    .storage.from(DEPOSITO_DE_COMPROBANTES)
+    .upload(`${carpetaDeComprobantes(pedido.id)}/${nombre}`, contenido, { contentType: tipo, upsert: false });
+  if (error) {
+    console.error("[pagos] comprobante", pedido.id, error.message);
+    return fail(res, "No pudimos guardar el comprobante. Probá de nuevo en un rato o respondé el email de la compra con el archivo.", 502);
+  }
+  await registrarActividad(null, "cargar_comprobante", String(pedido.id), { archivo: nombre, tipo, peso: contenido.length });
+  // El aviso al administrador sale después de responder: quien compró no espera al servidor de correo.
+  waitUntil(avisarAlAdminDelComprobante(pedido));
+  const cargado: ComprobanteGuardado = { nombre, tipo, peso: contenido.length, cargado_en: new Date(Number(nombre.slice(0, 13))).toISOString() };
+  return ok(res, comprobantesParaElComprador(pedido, [...guardados, cargado]));
+}
+
+/**
+ * Para el panel. Con order_id: los comprobantes de esa compra, cada uno con un enlace que vence en una hora. Sin
+ * order_id: qué compras tienen alguno cargado, para marcarlas en la lista de pedidos.
+ */
+async function revisarComprobante(req: VercelRequest, res: VercelResponse) {
+  if (req.method !== "GET") return methodNotAllowed(res, ["GET"]);
+  const { panel } = await quienPide(req);
+  if (!panel) return fail(res, "Solo para el panel", 403);
+  const deposito = getSupabaseAdmin().storage.from(DEPOSITO_DE_COMPROBANTES);
+  if (req.query.order_id === undefined) {
+    const { data, error } = await deposito.list("tienda", { limit: 1000, sortBy: { column: "name", order: "desc" } });
+    if (error) throw new Error(error.message);
+    const compras = (data ?? []).filter((carpeta) => /^\d{10}$/.test(carpeta.name)).map((carpeta) => Number(carpeta.name));
+    return ok(res, { compras });
+  }
+  const orderId = Number(req.query.order_id);
+  if (!Number.isInteger(orderId) || orderId <= 0) return fail(res, "Falta el pedido.");
+  const guardados = await comprobantesDe(orderId);
+  const comprobantes = await Promise.all(
+    guardados.map(async (c) => {
+      const { data } = await deposito.createSignedUrl(`${carpetaDeComprobantes(orderId)}/${c.nombre}`, 3600);
+      return { ...c, url: data?.signedUrl ?? null };
+    }),
+  );
+  return ok(res, { comprobantes });
 }
 
 // ── Transferencia: la cuenta y el plazo ─────────────────────────────────────

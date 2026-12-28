@@ -223,3 +223,16 @@ export const leerPedidoParaEditar = (orderId: number) => llamarPagos<PedidoParaE
 /** Recalcula como el checkout, rehace la reserva de stock y cancela los enlaces de pago armados con el monto anterior. */
 export const editarPedido = (orderId: number, pedido: Omit<PedidoParaCargar, "avisar_al_comprador">) =>
   llamarPagos<{ id: number; numero: string; total: number; pagos_cancelados: number; faltantes?: FaltanteDeStock[] }>("editar", { method: "POST", body: { order_id: orderId, ...pedido } });
+
+/** Un comprobante de transferencia que cargó quien compró. `url` es un enlace privado que vence en una hora. */
+export interface ComprobanteDeTransferencia {
+  nombre: string;
+  tipo: string;
+  peso: number | null;
+  cargado_en: string;
+  url: string | null;
+}
+
+export const leerComprobantes = (orderId: number) => llamarPagos<{ comprobantes: ComprobanteDeTransferencia[] }>("revisar-comprobante", { consulta: { order_id: orderId } });
+/** Las compras de la tienda que tienen algún comprobante cargado, para marcarlas en la lista de pedidos. */
+export const comprasConComprobante = () => llamarPagos<{ compras: number[] }>("revisar-comprobante");

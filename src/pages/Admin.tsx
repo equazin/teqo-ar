@@ -53,6 +53,7 @@ import { EmailNotificationService } from "@/lib/api/emailNotifications";
 import { patchOrder } from "@/lib/api/ordersApi";
 import { obtenerEnvios } from "@/lib/api/envios";
 import { seguirMail } from "@/lib/api/mailsDelPanel";
+import { comprasConComprobante } from "@/lib/api/pagos";
 import { contarOpinionesParaRevisar } from "@/lib/api/opiniones";
 
 // Lazy loaded tabs
@@ -381,6 +382,8 @@ const Admin = () => {
   const [productsTotal, setProductsTotal] = useState(0);
   const [productApiSources, setProductApiSources] = useState<Record<number, Array<"AIR" | "ELIT">>>({});
   const [orders, setOrders] = useState<SupabaseOrder[]>([]);
+  /** Las compras de la tienda con un comprobante de transferencia cargado: se marcan en la lista mientras esperan el pago. */
+  const [conComprobante, setConComprobante] = useState<Set<number>>(new Set());
   const [clients, setClients] = useState<ClientProfile[]>([]);
   const [invoiceSearchItems, setInvoiceSearchItems] = useState<Array<{
     id: string;
@@ -860,6 +863,10 @@ const Admin = () => {
     const { data } = await supabase.from("orders").select("*").order("created_at", { ascending: false });
     if (data) setOrders(data as SupabaseOrder[]);
     setLoadingOrders(false);
+    // Aparte y sin frenar la lista: si no se puede leer, simplemente no se marca ninguna.
+    comprasConComprobante()
+      .then((leido) => setConComprobante(new Set(Array.isArray(leido?.compras) ? leido.compras : [])))
+      .catch(() => undefined);
   }
 
   async function fetchClients() {
@@ -2751,6 +2758,9 @@ async function handleCreateSeller() {
                       <p className={`text-xs ${dk("text-gray-600", "text-[#a3a3a3]")}`}>
                         {new Date(order.created_at).toLocaleDateString("es-AR", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
                       </p>
+                      {order.origen === "tienda" && (order.status === "pendiente_pago" || order.status === "vencido") && conComprobante.has(Number(order.id)) && (
+                        <p className="mt-1 text-[11px] font-bold text-[#2D9F6A]">Comprobante para revisar</p>
+                      )}
                       <div className="flex justify-between items-center mt-2">
                         <span className={`text-xs ${dk("text-gray-500", "text-[#a3a3a3]")}`}>{order.products?.length} items</span>
                         {order.origen === "tienda" ? (
@@ -2834,7 +2844,14 @@ async function handleCreateSeller() {
                 </p>
 
                 {selectedOrder.origen === "tienda" ? (
-                  <PedidoDeLaTienda pedido={selectedOrder as unknown as PedidoDeLaTiendaFila} />
+                  <PedidoDeLaTienda
+                    pedido={selectedOrder as unknown as PedidoDeLaTiendaFila}
+                    alAcreditarElPago={(mail) => {
+                      const idDelPedido = selectedOrder.id;
+                      mezclarEnLaCompra(idDelPedido, { status: "pagado" });
+                      if (mail) void seguirMail(idDelPedido, mail, selectedOrder.order_number ?? `#${String(idDelPedido).slice(-8)}`);
+                    }}
+                  />
                 ) : (
                 <>
                 <table className="w-full text-sm mb-4">

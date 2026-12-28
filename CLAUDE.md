@@ -34,6 +34,9 @@ hasta que se toca; lo nuevo se escribe en español.
   registrada, para transferencias). Mobbex y Openpay mandan avisos sin firma: por decisión de Nico del 27/11/2026,
   su aviso lleva un código propio en la dirección y el pago se confirma consultándolo a la API del proveedor con las
   credenciales de la tienda (estado, monto y moneda); nada del cuerpo del aviso marca un pedido como pagado.
+  El comprobante de transferencia que carga quien compró en la página de su compra tampoco: queda en un depósito
+  privado para que el administrador lo revise en el resumen del pedido y confirme ahí la transferencia
+  (recursos comprobante-transferencia y revisar-comprobante de api/_tienda/pagos.ts).
 - Webhooks idempotentes: el mismo aviso dos veces no duplica nada.
 - Pagos: cada medio es un proveedor intercambiable que se activa por configuración; el checkout no depende de
   ninguno por nombre.
