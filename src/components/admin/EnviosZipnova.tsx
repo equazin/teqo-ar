@@ -11,7 +11,8 @@ const ESTADOS: Record<string, string> = { pagado: "Pagado", preparando: "Prepara
  * Pagos › Envíos con Zipnova: los pedidos pagados que despacha Teqo. "Crear envío" lo da de alta en Zipnova
  * con el transporte que eligió el cliente; después se descarga la etiqueta para pegar en el paquete.
  */
-export function EnviosZipnova() {
+/** `refresco` sube cada vez que se vuelve a la pestaña de Pagos: se leen de nuevo los envíos por despachar. */
+export function EnviosZipnova({ refresco = 0 }: { refresco?: number }) {
   const [pedidos, setPedidos] = useState<PedidoParaDespachar[] | null>(null);
   const [trabajando, setTrabajando] = useState<number | null>(null);
 
@@ -26,7 +27,7 @@ export function EnviosZipnova() {
 
   useEffect(() => {
     void cargar();
-  }, []);
+  }, [refresco]);
 
   async function crear(pedido: PedidoParaDespachar) {
     setTrabajando(pedido.id);

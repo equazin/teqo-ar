@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useAlVolverALaPestana } from "@/hooks/useAlVolverALaPestana";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -131,7 +132,7 @@ function FilaDeCarrito({ carrito }: { carrito: CarritoSinTerminar }) {
   );
 }
 
-export function SinTerminarTab({ isAdmin, onVerCompra }: { isAdmin: boolean; onVerCompra: (idDeLaCompra: number) => void }) {
+export function SinTerminarTab({ isAdmin, onVerCompra, activa = true }: { isAdmin: boolean; onVerCompra: (idDeLaCompra: number) => void; activa?: boolean }) {
   const [datos, setDatos] = useState<SinTerminar | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [guardando, setGuardando] = useState(false);
@@ -149,6 +150,8 @@ export function SinTerminarTab({ isAdmin, onVerCompra }: { isAdmin: boolean; onV
   useEffect(() => {
     void cargar();
   }, [cargar]);
+  // Una compra que se pagó o se canceló desde otra pantalla deja de estar sin terminar: se lee al volver a esta.
+  useAlVolverALaPestana(activa, () => void cargar());
 
   async function encender(cambio: { compras?: boolean; carritos?: boolean }, actual: RecordatoriosEncendidos) {
     setGuardando(true);

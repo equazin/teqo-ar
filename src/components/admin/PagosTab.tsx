@@ -11,6 +11,7 @@ import { DespachoDirecto } from "./DespachoDirecto";
 import { EnviosZipnova } from "./EnviosZipnova";
 import { FacturasTienda } from "./FacturasTienda";
 import { useAuth } from "@/context/AuthContext";
+import { useAlVolverALaPestana } from "@/hooks/useAlVolverALaPestana";
 import { descargarPdfDelPedido } from "@/lib/panel/pdfDelPedido";
 
 const formatoPesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 });
@@ -40,8 +41,10 @@ function tonoDe(estado: string): "success" | "secondary" | "destructive" | "mute
 /** Lo que lee el comprador cuando el mayorista ya no tiene lo que compró: se reintegra siempre (decisión de Nico del 18/11/2026). */
 const MOTIVO_SIN_STOCK = "No tenemos stock de lo que compraste.";
 
-export function PagosTab() {
+export function PagosTab({ activa = true }: { activa?: boolean }) {
   const { isAdmin } = useAuth();
+  /** Sube cada vez que se vuelve a esta pestaña: los bloques de adentro lo usan para volver a leer lo suyo. */
+  const [vueltas, setVueltas] = useState(0);
   const [pedidos, setPedidos] = useState<PedidoDeLaTienda[]>([]);
   const [pagos, setPagos] = useState<PagoDelPanel[]>([]);
   const [despachos, setDespachos] = useState<LineaDeDespachoDirecto[]>([]);
@@ -67,6 +70,12 @@ export function PagosTab() {
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "No se pudieron cargar los pagos."))
       .finally(() => setCargando(false));
   }, []);
+
+  // Lo que cambió en otra pantalla (por ejemplo, una transferencia confirmada desde Pedidos) se lee al volver a esta.
+  useAlVolverALaPestana(activa, () => {
+    setVueltas((n) => n + 1);
+    void recargar().catch(() => undefined);
+  });
 
   const pagosPorPedido = useMemo(() => {
     const mapa = new Map<number, PagoDelPanel[]>();
@@ -107,8 +116,8 @@ export function PagosTab() {
 
   return (
     <div className="max-w-6xl space-y-4">
-      <EnviosZipnova />
-      <FacturasTienda />
+      <EnviosZipnova refresco={vueltas} />
+      <FacturasTienda refresco={vueltas} />
       <div className="flex flex-wrap items-center gap-2">
         <Input value={busqueda} onChange={(e) => setBusqueda(e.target.value)} placeholder="Buscar por número, nombre o email" className="max-w-xs" />
         <select

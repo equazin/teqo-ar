@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAlVolverALaPestana } from "@/hooks/useAlVolverALaPestana";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -226,7 +227,7 @@ function FilaDeCompra({ compra, onVerCompra }: { compra: CompraEnPreventa; onVer
 type Filtro = "todos" | "encendida" | "esperan";
 const DE_A = 40;
 
-export function PreventaTab({ isAdmin, onVerCompra }: { isAdmin: boolean; onVerCompra: (idDeLaCompra: number) => void }) {
+export function PreventaTab({ isAdmin, onVerCompra, activa = true }: { isAdmin: boolean; onVerCompra: (idDeLaCompra: number) => void; activa?: boolean }) {
   const [datos, setDatos] = useState<Preventa | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filtro, setFiltro] = useState<Filtro>("todos");
@@ -245,6 +246,8 @@ export function PreventaTab({ isAdmin, onVerCompra }: { isAdmin: boolean; onVerC
   useEffect(() => {
     void cargar();
   }, [cargar]);
+  // Una compra en preventa que se pagó desde otra pantalla se lee al volver a esta.
+  useAlVolverALaPestana(activa, () => void cargar());
 
   const productos = useMemo(() => datos?.productos ?? [], [datos]);
   const cantidades = useMemo(

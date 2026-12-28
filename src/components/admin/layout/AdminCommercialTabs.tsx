@@ -194,15 +194,15 @@ export function AdminCommercialTabs({
       </KeepAliveTab>
 
       <KeepAliveTab active={activeTab === "pagos"} id="pagos">
-        <PagosTab />
+        <PagosTab activa={activeTab === "pagos"} />
       </KeepAliveTab>
 
       <KeepAliveTab active={activeTab === "sin_terminar"} id="sin_terminar">
-        <SinTerminarTab isAdmin={isAdmin} onVerCompra={onVerCompra} />
+        <SinTerminarTab isAdmin={isAdmin} onVerCompra={onVerCompra} activa={activeTab === "sin_terminar"} />
       </KeepAliveTab>
 
       <KeepAliveTab active={activeTab === "preventa"} id="preventa">
-        <PreventaTab isAdmin={isAdmin} onVerCompra={onVerCompra} />
+        <PreventaTab isAdmin={isAdmin} onVerCompra={onVerCompra} activa={activeTab === "preventa"} />
       </KeepAliveTab>
 
       <KeepAliveTab active={activeTab === "opiniones"} id="opiniones">

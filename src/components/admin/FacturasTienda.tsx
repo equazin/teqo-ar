@@ -21,7 +21,8 @@ const fecha = new Intl.DateTimeFormat("es-AR", { dateStyle: "short" });
  * Pagos › Facturas de la tienda: la factura B se hace con el sistema de siempre y acá se sube el PDF. Queda en la
  * compra y en Mi cuenta, y le llega al comprador por email con el PDF adjunto.
  */
-export function FacturasTienda() {
+/** `refresco` sube cada vez que se vuelve a la pestaña de Pagos: se leen de nuevo las compras para facturar. */
+export function FacturasTienda({ refresco = 0 }: { refresco?: number }) {
   const [compras, setCompras] = useState<CompraParaFacturar[] | null>(null);
   const [filtro, setFiltro] = useState<"pendientes" | "todas">("pendientes");
   const [busqueda, setBusqueda] = useState("");
@@ -40,7 +41,7 @@ export function FacturasTienda() {
 
   useEffect(() => {
     void cargar();
-  }, []);
+  }, [refresco]);
 
   const visibles = useMemo(() => {
     const termino = busqueda.trim().toLowerCase();
