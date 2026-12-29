@@ -2,6 +2,22 @@
   "_nota": "Qué dice cada imagen para compartir (public/compartir). Las genera scripts/compartir/generar.mjs. El rótulo va arriba en rojo; los renglones son el titular (el último va en rojo si hay dos); los íconos salen de iconos.json. Los textos van en español rioplatense, sin signos de exclamación, sin precios ni plazos y sin prometer nada que no se pueda probar.",
   "paginas": [
     {
+      "archivo": "inicio",
+      "marca": 132,
+      "rotulo": "",
+      "renglones": [
+        "Subí",
+        "tu mundo."
+      ],
+      "iconos": [
+        "laptop",
+        "gamepad-2",
+        "monitor",
+        "keyboard",
+        "cpu"
+      ]
+    },
+    {
       "archivo": "ofertas",
       "rotulo": "Ofertas",
       "renglones": [

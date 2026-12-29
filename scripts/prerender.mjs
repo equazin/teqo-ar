@@ -9,7 +9,7 @@
 //   - una página por pantalla de la aplicación (la compra, el carrito, la cuenta, opinar, el panel): la base, con el
 //     título, la descripción y la imagen que se ven en la vista previa cuando se manda el enlace por WhatsApp.
 //   - compartir/indice.json: la lista de las imágenes para compartir que hay en el despliegue.
-// Cada enlace sale con su propia imagen: el inicio con la foto de portada, cada producto con su foto, y cada
+// Cada enlace sale con su propia imagen: el inicio con la tarjeta de la marca, cada producto con su foto, y cada
 // categoría y cada página con su tarjeta (public/compartir, las genera scripts/compartir/generar.mjs).
 //   - sitemap.xml, desde la base.
 // Los productos con la etiqueta "prueba" no se prerenderizan ni entran al sitemap.
@@ -53,15 +53,19 @@ const RUTA_DE_QUIENES_SOMOS = "/quienes-somos";
 const ID_DE_LOS_DATOS_DE_LA_TIENDA = "datos-de-la-tienda";
 /** Tope de módulos que se precargan en el inicio, por si el trozo del inicio importara medio sitio. */
 const MAXIMO_DE_MODULOS_PRECARGADOS = 30;
-/** La imagen que acompaña a un enlace compartido cuando la página no tiene una propia: la foto de portada. */
-const IMAGEN_DEL_SITIO = { ruta: "/portada/portada.jpg", ancho: 1600, alto: 1067 };
 /** Las imágenes para compartir (public/compartir): una por página y una por categoría, de 1200 × 630. */
 const CARPETA_DE_COMPARTIR = "compartir";
 const MEDIDAS_DE_LA_TARJETA = { ancho: 1200, alto: 630 };
 /**
+ * La imagen general del sitio: acompaña al enlace del inicio y a toda página que no tenga una propia. Es la tarjeta
+ * de la marca; si faltara en el despliegue, queda la foto de portada.
+ */
+const TARJETA_DEL_SITIO = { nombre: "inicio", texto: "Teqo. Subí tu mundo." };
+const FOTO_DE_PORTADA = { ruta: "/portada/portada.jpg", ancho: 1600, alto: 1067 };
+/**
  * Las pantallas que dibuja la aplicación y no llevan contenido escrito. Cada una es la base de la aplicación con su
  * título, su descripción y su imagen, que es lo que muestra el chat como vista previa cuando se manda el enlace por
- * WhatsApp o por correo; sin esto saldrían todas con los datos generales de la tienda y la foto de portada.
+ * WhatsApp o por correo; sin esto saldrían todas con los datos generales de la tienda y la imagen del inicio.
  * No llevan canonical ni og:url, porque el enlace que vale es el que se mandó, con sus datos en la dirección, y no
  * entran al sitemap. Las privadas (las que muestran datos de quien entra) además no se indexan.
  * `archivo` es para las que no tienen una dirección fija: se escriben como dist/<archivo>.html y vercel.json manda
@@ -269,11 +273,13 @@ function armarBase(original) {
   if (original.includes('property="og:image"')) return original;
   const compartir =
     `    <meta property="og:site_name" content="${NOMBRE}" />\n` +
-    `    <meta property="og:locale" content="es_AR" />\n` +
-    `    <meta property="og:image" content="${escapar(sitio + IMAGEN_DEL_SITIO.ruta)}" />\n` +
-    `    <meta property="og:image:width" content="${IMAGEN_DEL_SITIO.ancho}" />\n` +
-    `    <meta property="og:image:height" content="${IMAGEN_DEL_SITIO.alto}" />\n`;
-  return original.replace("</head>", () => `${compartir}  </head>`);
+    `    <meta property="og:locale" content="es_AR" />\n`;
+  const imagen = tarjetaDe(TARJETA_DEL_SITIO.nombre, TARJETA_DEL_SITIO.texto) ?? {
+    direccion: sitio + FOTO_DE_PORTADA.ruta,
+    ancho: FOTO_DE_PORTADA.ancho,
+    alto: FOTO_DE_PORTADA.alto,
+  };
+  return conImagen(original.replace("</head>", () => `${compartir}  </head>`), imagen);
 }
 
 /**
@@ -935,7 +941,7 @@ async function main() {
     urls.push(sitio + ruta);
   }
   if (categoriasSinTarjeta > 0) {
-    console.warn(`[prerender] ${categoriasSinTarjeta} categorías sin imagen para compartir: salen con la foto de portada. Se generan con «npm run compartir».`);
+    console.warn(`[prerender] ${categoriasSinTarjeta} categorías sin imagen para compartir: salen con la imagen del inicio. Se generan con «npm run compartir».`);
   }
 
   // Páginas fijas: el título, la descripción y el canonical propios. Las que tienen texto (Ayuda y las legales) lo

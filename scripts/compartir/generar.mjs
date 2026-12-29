@@ -1,7 +1,8 @@
 // Genera las imágenes que acompañan a cada enlace de la tienda cuando se comparte por WhatsApp, por correo o en
 // redes (public/compartir): una por página (tarjetas.json) y una por categoría de la base. Miden 1200 × 630 y
 // siguen el estilo de los banners oscuros de la tienda. scripts/prerender.mjs las pone en la cabecera de cada
-// página; una categoría que todavía no tiene la suya usa la de la categoría que la contiene o la foto de portada.
+// página; una categoría que todavía no tiene la suya usa la de la categoría que la contiene o la del inicio, que
+// es la imagen general del sitio (lleva el logo grande: «marca», con su alto en píxeles, en tarjetas.json).
 // Los productos no llevan tarjeta: cada uno se comparte con su foto.
 //
 // Uso: npm run compartir [-- nombre ...]
@@ -114,6 +115,13 @@ const PLANTILLA = `<!doctype html>
   h1 .rojo { color: #E80B2A; }
   .iconos { margin-top: 30px; display: flex; }
   .iconos svg { display: block; width: 88px; height: 88px; }
+  /* La tarjeta del inicio: el logo va grande, dentro del bloque centrado, y no arriba. */
+  .marca { display: none; width: auto; margin-bottom: 30px; }
+  .con-marca .logo { display: none; }
+  .con-marca .contenido { top: 0; height: 548px; }
+  .con-marca .marca { display: block; }
+  .con-marca h1 { margin-top: 0; }
+  .sin-rotulo .rotulo { display: none; }
 </style>
 </head>
 <body>
@@ -123,6 +131,7 @@ const PLANTILLA = `<!doctype html>
   <div class="linea vertical"></div>
   <img class="logo" src="${incrustado("image/svg+xml", "public", "marca", "teqo-encendido-fondo-oscuro.svg")}" alt="" />
   <div class="contenido">
+    <img class="marca" src="${incrustado("image/svg+xml", "public", "marca", "teqo-encendido-fondo-oscuro.svg")}" alt="" />
     <p class="rotulo"></p>
     <h1></h1>
     <div class="iconos"></div>
@@ -132,8 +141,12 @@ const PLANTILLA = `<!doctype html>
 </html>`;
 
 /** Corre dentro de la página: escribe la tarjeta y achica el titular hasta que entre. Todo el texto entra como texto. */
-async function dibujar({ rotulo, renglones, dibujos, anchoDelTitular }) {
+async function dibujar({ rotulo, renglones, dibujos, anchoDelTitular, marca }) {
   const SVG = "http://www.w3.org/2000/svg";
+  const lienzo = document.querySelector(".lienzo");
+  lienzo.classList.toggle("con-marca", marca > 0);
+  lienzo.classList.toggle("sin-rotulo", !rotulo);
+  if (marca > 0) document.querySelector(".marca").style.height = `${marca}px`;
   const etiqueta = document.querySelector(".rotulo");
   etiqueta.style.fontSize = "";
   etiqueta.textContent = rotulo;
@@ -168,9 +181,10 @@ async function dibujar({ rotulo, renglones, dibujos, anchoDelTitular }) {
   // Las fuentes se piden a mano: si no, el titular se mide con una de reemplazo.
   const fuentes = await Promise.all([document.fonts.load('800 94px "Barlow Condensed"'), document.fonts.load('700 24px "DM Sans"')]);
   if (fuentes.some((f) => f.length === 0)) throw new Error("No cargaron las fuentes de la tarjeta.");
-  const logo = document.querySelector(".logo");
-  if (!logo.complete) await logo.decode();
-  if (logo.naturalWidth === 0) throw new Error("No cargó el logo de la tarjeta.");
+  for (const logo of document.querySelectorAll(".logo, .marca")) {
+    if (!logo.complete) await logo.decode();
+    if (logo.naturalWidth === 0) throw new Error("No cargó el logo de la tarjeta.");
+  }
   // Un rótulo largo se achica hasta entrar en el mismo ancho que el titular.
   const anchoDelRotulo = etiqueta.getBoundingClientRect().width;
   if (anchoDelRotulo > anchoDelTitular) etiqueta.style.fontSize = `${Math.floor((28 * anchoDelTitular) / anchoDelRotulo)}px`;
@@ -214,6 +228,7 @@ async function main() {
         renglones: tarjeta.renglones,
         dibujos: dibujoDe(tarjeta.iconos),
         anchoDelTitular: ANCHO_DEL_TITULAR,
+        marca: Number(tarjeta.marca) || 0,
       });
       await pagina.screenshot({ path: join(destino, `${tarjeta.archivo}.jpg`), type: "jpeg", quality: 92 });
       console.log(`[compartir] ${tarjeta.archivo}.jpg · ${tarjeta.renglones.join(" / ")} · ${medidas.cuerpo} px, ${medidas.ancho} de ancho, rótulo de ${medidas.rotulo}`);
