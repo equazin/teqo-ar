@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import textosDeAyuda from "./ayuda.json";
+import cambiosDePrivacidad from "./privacidad-actualizada.json";
 
 export interface DatosLegales {
   razon_social: string | null;
@@ -42,11 +43,24 @@ const ID_DEL_CONTENIDO = "datos-legales";
 
 const textoO = (valor: unknown): string | null => (typeof valor === "string" ? valor : null);
 
+/**
+ * La política de privacidad con los párrafos de cookies aprobados por Daniel Campos el 29/12/2026: la tienda mide salvo
+ * que la persona rechace. El panel todavía tiene los anteriores; se cambian acá, uno por uno, solo si están tal cual.
+ * Cuando el panel cargue el texto nuevo esto deja de hacer efecto y se puede borrar, junto con
+ * privacidad-actualizada.json y la misma cuenta en scripts/prerender.mjs.
+ */
+export function privacidadAlDia(texto: string | null): string | null {
+  if (!texto) return texto;
+  const { fecha, parrafos } = cambiosDePrivacidad;
+  const nuevo = parrafos.reduce((t, { antes, despues }) => t.replace(antes, () => despues), texto);
+  return nuevo === texto ? texto : nuevo.replace(fecha.antes, () => fecha.despues);
+}
+
 function normalizar(crudo: Partial<ContenidoLegal>): ContenidoLegal {
   return {
     datos_legales: { ...VACIO.datos_legales, ...(crudo.datos_legales ?? {}) },
     texto_terminos: textoO(crudo.texto_terminos),
-    texto_privacidad: textoO(crudo.texto_privacidad),
+    texto_privacidad: privacidadAlDia(textoO(crudo.texto_privacidad)),
     texto_garantias: textoO(crudo.texto_garantias),
   };
 }

@@ -12,7 +12,7 @@ Decisiones que toman los textos:
 - Envío demorado más de 15 días hábiles después del plazo: el cliente puede cancelar con devolución total.
 - Cambios sin falla: dentro de 30 días corridos, producto impecable, envío de ida y vuelta a cargo del cliente.
 - Puntos Teqo (punto 13 de los Términos): los valores del panel de hoy y 30 días de aviso para cambios. Si se cambian las reglas en Marketing › Puntos, hay que cambiar el punto 13.
-- Privacidad: datos en Supabase (San Pablo, Brasil), Vercel y Hostmar; conservación de 10 años para lo contable; promociones solo con permiso; Google Analytics, Google Ads y el píxel de Meta solo si se aceptan en el aviso de cookies. **Pendiente de actualizar:** desde el 29/12/2026 se mide salvo que la persona rechace.
+- Privacidad: datos en Supabase (San Pablo, Brasil), Vercel y Hostmar; conservación de 10 años para lo contable; promociones solo con permiso; Google Analytics, Google Ads y el píxel de Meta salvo que se rechacen en el aviso de cookies (texto aprobado por Daniel Campos el 29/12/2026). **Los párrafos de cookies salen del código** (`src/lib/tienda/privacidad-actualizada.json`) hasta que se carguen en el panel, que todavía tiene los anteriores.
 
 Pendiente:
 
@@ -138,7 +138,7 @@ Uso indebido. Si detectamos compras o cuentas creadas solo para sumar puntos, o 
 ## Política de privacidad
 
 ```text
-Última actualización: 4 de noviembre de 2026
+Última actualización: 29 de diciembre de 2026
 
 1. Quién es responsable de tus datos
 
@@ -182,7 +182,7 @@ ARCA, para emitir la factura.
 
 Google, solo si elegís entrar con tu cuenta de Google.
 
-Google y Meta, solo si aceptás las cookies de medición y publicidad. No les mandamos tu nombre, tu email ni tu teléfono.
+Google y Meta, salvo que rechaces las cookies de medición y publicidad. No les mandamos tu nombre, tu email ni tu teléfono.
 
 Supabase, que guarda la información de la tienda en servidores de San Pablo, Brasil; Vercel, que aloja el sitio en servidores que pueden estar en Estados Unidos; y Hostmar, que manda los emails. Tratan los datos por cuenta nuestra y con medidas de seguridad. Al usar la tienda aceptás que tus datos se alojen en esos servidores fuera de la Argentina.
 
@@ -204,7 +204,7 @@ La Agencia de Acceso a la Información Pública, en su carácter de órgano de c
 
 La tienda guarda en tu navegador lo necesario para funcionar, como el carrito y la sesión de tu cuenta.
 
-Con tu permiso, usamos Google Analytics, Google Ads y el píxel de Meta para medir las visitas y las compras y para mostrar mejor nuestra publicidad. Te lo pedimos con un aviso antes de activarlas. Podés rechazarlas sin que cambie nada en tu compra, y cambiar tu decisión cuando quieras desde "Cookies", en el pie de la página.
+Usamos cookies propias y de terceros, como Google Analytics, Google Ads y el píxel de Meta, para medir las visitas y las compras y para mejorar nuestra publicidad. Podés rechazarlas cuando quieras desde el aviso de cookies, sin que cambie nada en tu compra.
 
 8. Seguridad
 

@@ -46,6 +46,8 @@ const ID_DEL_CONTENIDO_LEGAL = "datos-legales";
 const PAGINAS_CON_CONTENIDO_LEGAL = new Set(["/ayuda", "/terminos", "/privacidad", "/garantias"]);
 /** Los textos de Ayuda y los de garantías por defecto: los mismos que usa la aplicación. */
 const ARCHIVO_DE_LA_AYUDA = join("src", "lib", "tienda", "ayuda.json");
+/** Los párrafos de cookies al día de la política de privacidad. Los usa también src/lib/tienda/legal.ts (privacidadAlDia). */
+const ARCHIVO_DE_LA_PRIVACIDAD = join("src", "lib", "tienda", "privacidad-actualizada.json");
 /** Los textos de Quiénes somos: los mismos que usa la aplicación. */
 const ARCHIVO_DE_QUIENES_SOMOS = join("src", "lib", "tienda", "quienesSomos.json");
 const RUTA_DE_QUIENES_SOMOS = "/quienes-somos";
@@ -465,6 +467,14 @@ function datosEscritos(datos, id = ID_DE_LOS_DATOS_DEL_INICIO) {
   return `    <script type="application/json" id="${id}">${JSON.stringify(datos).replace(/</g, "\\u003c")}</script>\n`;
 }
 
+/** La política de privacidad con los párrafos de cookies al día: la misma cuenta que privacidadAlDia de src/lib/tienda/legal.ts. */
+function privacidadAlDia(texto) {
+  if (typeof texto !== "string" || !texto) return texto;
+  const { fecha, parrafos } = JSON.parse(readFileSync(join(raiz, ARCHIVO_DE_LA_PRIVACIDAD), "utf8"));
+  const nuevo = parrafos.reduce((t, { antes, despues }) => t.replace(antes, () => despues), texto);
+  return nuevo === texto ? texto : nuevo.replace(fecha.antes, () => fecha.despues);
+}
+
 /**
  * Los datos del vendedor y los textos legales, tal como los devuelve la base a cualquier visitante. Si no se pueden
  * leer, las páginas legales quedan con el título y la descripción, como antes, y el build sigue.
@@ -473,7 +483,7 @@ async function contenidoLegal(supabase) {
   try {
     const { data, error } = await supabase.rpc("tienda_contenido_legal");
     if (error) throw new Error(error.message);
-    return data && typeof data === "object" ? data : null;
+    return data && typeof data === "object" ? { ...data, texto_privacidad: privacidadAlDia(data.texto_privacidad) } : null;
   } catch (e) {
     console.warn(`[prerender] No se pudo leer el contenido legal: ${e instanceof Error ? e.message : e}`);
     return null;

@@ -1,0 +1,13 @@
+{
+  "fecha": { "antes": "Última actualización: 12 de diciembre de 2026", "despues": "Última actualización: 29 de diciembre de 2026" },
+  "parrafos": [
+    {
+      "antes": "Google y Meta, solo si aceptás las cookies de medición y publicidad. No les mandamos tu nombre, tu email ni tu teléfono.",
+      "despues": "Google y Meta, salvo que rechaces las cookies de medición y publicidad. No les mandamos tu nombre, tu email ni tu teléfono."
+    },
+    {
+      "antes": "Con tu permiso, usamos Google Analytics, Google Ads y el píxel de Meta para medir las visitas y las compras y para mostrar mejor nuestra publicidad. Te lo pedimos con un aviso antes de activarlas. Podés rechazarlas sin que cambie nada en tu compra, y cambiar tu decisión cuando quieras desde \"Cookies\", en el pie de la página.",
+      "despues": "Usamos cookies propias y de terceros, como Google Analytics, Google Ads y el píxel de Meta, para medir las visitas y las compras y para mejorar nuestra publicidad. Podés rechazarlas cuando quieras desde el aviso de cookies, sin que cambie nada en tu compra."
+    }
+  ]
+}
