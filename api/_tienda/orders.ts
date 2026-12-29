@@ -353,7 +353,7 @@ async function updateOrder(req: VercelRequest, res: VercelResponse) {
         const tipo = esDeLaTienda(pedido.status) ? AVISO_DEL_ESTADO[pedido.status] : undefined;
         if (!tipo) return fail(res, `Una compra en estado "${pedido.status}" no tiene un mail para reenviar.`, 409);
         const aviso = await avisarAlComprador(pedido.id, tipo, { reenviar: true });
-        if (!aviso.enviado) return fail(res, aviso.motivo, 409);
+        if (aviso.enviado === false) return fail(res, aviso.motivo, 409);
         return ok(res, { reenviado: tipo });
       }
       const bearer = req.headers.authorization?.slice(7) ?? "";

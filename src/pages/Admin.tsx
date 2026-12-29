@@ -1191,7 +1191,7 @@ const Admin = () => {
           alert(
             aviso?.enviado
               ? "Guardado. Le mandamos al comprador el mail con el seguimiento."
-              : `Guardado, pero el mail no salió: ${aviso && !aviso.enviado ? aviso.motivo : "no hubo respuesta del servidor."}`,
+              : `Guardado, pero el mail no salió: ${aviso?.enviado === false ? aviso.motivo : "no hubo respuesta del servidor."}`,
           );
         }
       } else if (notifyByEmail) {

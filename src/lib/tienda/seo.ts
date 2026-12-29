@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/rules-of-hooks -- son hooks con nombre en español (usarSeo, usarNoIndexar): la regla solo reconoce "use". */
 import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { imagenesDe, preventaDe, rutaDelProducto, type ProductoPublico } from "@/lib/tienda/catalogo";

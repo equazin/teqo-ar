@@ -367,17 +367,16 @@ export function categoriasConocidas(): CategoriaPublica[] | null {
 
 export function listarCategorias(): Promise<CategoriaPublica[]> {
   if (!categoriasEnMemoria) {
-    categoriasEnMemoria = supabase
-      .rpc("tienda_categorias")
-      .then(({ data, error }) => {
-        if (error) {
-          categoriasEnMemoria = null;
-          throw new Error(`No se pudieron cargar las categorías: ${error.message}`);
-        }
-        const arbol = armarArbol((data ?? []) as FilaDeCategoria[]);
-        categoriasSabidas = arbol;
-        return arbol;
-      });
+    // La consulta de Supabase no es una promesa completa (no tiene catch): Promise.resolve la convierte.
+    categoriasEnMemoria = Promise.resolve(supabase.rpc("tienda_categorias")).then(({ data, error }) => {
+      if (error) {
+        categoriasEnMemoria = null;
+        throw new Error(`No se pudieron cargar las categorías: ${error.message}`);
+      }
+      const arbol = armarArbol((data ?? []) as FilaDeCategoria[]);
+      categoriasSabidas = arbol;
+      return arbol;
+    });
   }
   return categoriasEnMemoria;
 }

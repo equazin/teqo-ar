@@ -139,7 +139,7 @@ export function descargarCompradores(compradores: CompradorDelPanel[]): void {
     c.compras[0] ? (ESTADO_DE_LA_COMPRA[c.compras[0].estado] ?? c.compras[0].estado) : null,
   ]);
   // El BOM del principio hace que Excel lea los acentos.
-  const texto = `﻿${[encabezado, ...filas].map((fila) => fila.map(celda).join(";")).join("\r\n")}`;
+  const texto = `\uFEFF${[encabezado, ...filas].map((fila) => fila.map(celda).join(";")).join("\r\n")}`;
   const direccion = URL.createObjectURL(new Blob([texto], { type: "text/csv;charset=utf-8" }));
   const enlace = document.createElement("a");
   enlace.href = direccion;

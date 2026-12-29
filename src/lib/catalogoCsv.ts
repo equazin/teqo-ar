@@ -93,7 +93,7 @@ const BORRAR = "-";
 
 function normalizarEncabezado(encabezado: string): string {
   const limpio = encabezado
-    .replace(/^﻿/, "")
+    .replace(/^\uFEFF/, "")
     .trim()
     .toLowerCase()
     .normalize("NFD")

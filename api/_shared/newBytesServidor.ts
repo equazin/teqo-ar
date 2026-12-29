@@ -201,7 +201,7 @@ export function textoDeDescripcion(crudo: string): string {
   t = t
     .replace(/[¡!]+/g, (signos) => (signos.includes("!") ? "." : ""))
     .replace(/\.\.+/g, ".")
-    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, "");
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]|\u{FE0F}/gu, "");
   const lineas = t
     .split("\n")
     .map((l) => l.replace(/[ \t]+/g, " ").trim())

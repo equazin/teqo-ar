@@ -72,7 +72,8 @@ export function useOrdersRealtime() {
 
   const updateStatus = useCallback(
     async (orderId: string, status: KanbanOrder["status"]): Promise<void> => {
-      await patchOrder({ id: Number(orderId), status });
+      // El tablero mezcla los estados viejos con los de la tienda; el servidor valida cada cambio.
+      await patchOrder({ id: Number(orderId), status: status as Parameters<typeof patchOrder>[0]["status"] });
       // Realtime will update local state automatically
 
       // Fire background email notification
