@@ -5,7 +5,7 @@ import { cookieDe, configDeMeta, enviarCompraAMeta } from "../_shared/metaConver
 import { getSupabaseAdmin } from "../_shared/supabaseServer.js";
 
 /**
- * La página de la compra avisa acá cuando cuenta la venta en el navegador (solo si la persona aceptó las cookies):
+ * La página de la compra avisa acá cuando cuenta la venta en el navegador (salvo que la persona haya rechazado las cookies):
  * el servidor la reenvía a la API de Conversiones de Meta con el mismo id de evento que el píxel. El valor y los
  * productos se leen de la base, nunca del navegador. Pide el token de la compra, como la página.
  * Se llama directo: POST /api/tienda?modulo=medicion con { id, token }.
@@ -44,7 +44,7 @@ export default async function medicion(req: VercelRequest, res: VercelResponse) 
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("orders")
-    .select("id, order_number, status, payment_method, total, shipping_cost, comprador_email, comprador_telefono, token_acceso")
+    .select("id, order_number, status, payment_method, total, shipping_cost, token_acceso")
     .eq("id", id)
     .maybeSingle();
   if (error) throw new Error(error.message);
@@ -55,8 +55,6 @@ export default async function medicion(req: VercelRequest, res: VercelResponse) 
     payment_method: string | null;
     total: number;
     shipping_cost: number | null;
-    comprador_email: string | null;
-    comprador_telefono: string | null;
     token_acceso: string | null;
   } | null;
   if (!pedido || pedido.token_acceso !== token) return fail(res, "No encontramos esa compra.", 404);
@@ -71,8 +69,9 @@ export default async function medicion(req: VercelRequest, res: VercelResponse) 
       numero: pedido.order_number,
       total: Number(pedido.total),
       envioCosto: pedido.shipping_cost === null ? null : Number(pedido.shipping_cost),
-      email: pedido.comprador_email,
-      telefono: pedido.comprador_telefono,
+      // La política de privacidad dice que a Meta no se le manda email ni teléfono: no van, ni siquiera cifrados.
+      email: null,
+      telefono: null,
       items: ((lineas ?? []) as Array<{ product_id: number | null; sku: string | null; quantity: number }>).map((l) => ({
         productoId: l.product_id,
         sku: l.sku,

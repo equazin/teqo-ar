@@ -4,7 +4,8 @@ import type { PedidoPublico } from "./pedidos";
 
 /**
  * Medición y publicidad: Google Analytics (por la etiqueta de Tag Manager), Google Ads y el píxel de Meta.
- * Nada se carga hasta que la persona acepta en el aviso de cookies. Nunca se mandan datos personales: ni nombre, ni
+ * Arranca activa: se mide salvo que la persona haya rechazado en el aviso de cookies, que lo dice y lo permite siempre
+ * (decisión de Daniel Campos, Abrandados, del 29/12/2026; antes esperaba a que aceptara). Nunca se mandan datos personales: ni nombre, ni
  * email, ni teléfono. Las páginas vistas las cuenta Analytics solo, con la medición mejorada del flujo de datos.
  * Estos identificadores son públicos: cualquiera los ve en el código de la página.
  */
@@ -134,7 +135,7 @@ function iniciarPixel(id: string): void {
 }
 
 function activar(intentos = 0): void {
-  if (activada || permisoDeCookies() !== "si") return;
+  if (activada || permisoDeCookies() === "no") return;
   if (direccionConDatosPrivados()) {
     if (intentos < 20) window.setTimeout(() => activar(intentos + 1), 1000);
     return;
@@ -158,7 +159,7 @@ function activar(intentos = 0): void {
   medirCompraEnEspera();
 }
 
-/** Se llama al montar cada página de la tienda: activa la medición si ya hay permiso. */
+/** Se llama al montar cada página de la tienda: activa la medición, salvo que la persona la haya rechazado. */
 export function iniciarMedicion(): void {
   activar();
 }
