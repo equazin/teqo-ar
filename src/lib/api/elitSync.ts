@@ -1,5 +1,6 @@
 import { fetchAllElitProducts, type ElitProduct } from "@/lib/api/elitApi";
 import { syncSupplierCatalogRecords, type SupplierCatalogRecord } from "@/lib/api/supplierSync";
+import { costoDeElit } from "../../../api/_shared/elitReglas";
 
 export interface SupplierSyncProgress {
   phase: "idle" | "checking" | "fetching" | "upserting" | "done" | "error";
@@ -148,7 +149,8 @@ function normalizeAttributes(attributes: ElitProduct["atributos"]): Record<strin
 function buildElitCatalogRecord(product: ElitProduct): SupplierCatalogRecord {
   const currency = getCurrency(product);
   const cotizacion = parseElitNumber(product.cotizacion ?? 0) || null;
-  const sourceCost = parseElitNumber(product.precio ?? 0);
+  // El costo es el precio más el impuesto interno, que ELIT informa aparte: las mismas reglas que el servidor.
+  const sourceCost = costoDeElit(parseElitNumber(product.precio ?? 0), parseElitNumber(product.impuesto_interno ?? 0));
   const comparableUsdCost = currency === "ARS" && cotizacion && cotizacion > 0
     ? Number((sourceCost / cotizacion).toFixed(4))
     : sourceCost;

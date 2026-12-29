@@ -74,7 +74,8 @@ pedidos, los pagos y la auditoría.
 - Las rutas de la tienda (/api/checkout, /api/legal, /api/orders, /api/pagos y /api/precios) viven en `api/_tienda/` y salen
   por la función única `api/tienda.ts` con rewrites en vercel.json: el plan Hobby de Vercel admite 12 funciones por deploy.
 - Mayoristas: ELIT, New Bytes y AIR actualizan costos y stock solos en cada corrida (`api/_tienda/sincronizacion.ts`,
-  módulo `sincronizacion`). AIR se enciende y se le eligen los depósitos que cuentan como stock en Precios › Dólar; sus
+  módulo `sincronizacion`). El costo de ELIT y de AIR es el precio más el impuesto interno, que informan aparte del
+  IVA (`api/_shared/elitReglas.ts` y `api/_shared/airReglas.ts`). AIR se enciende y se le eligen los depósitos que cuentan como stock en Precios › Dólar; sus
   credenciales van en Vercel (`AIR_API_USER` y `AIR_API_PASS`). Un producto de AIR se vincula a uno existente solo por
   número de parte o código de barras idéntico; el resto entra sin publicar. Reglas: `api/_shared/airReglas.ts`.
   AIR no manda fotos con el stock: en cada corrida, a los productos vinculados que no tienen foto se les piden las de

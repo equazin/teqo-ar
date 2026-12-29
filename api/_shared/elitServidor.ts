@@ -2,8 +2,11 @@
  * ELIT desde el servidor, para la sincronización automática: consulta la API con las credenciales de
  * las variables de entorno (nunca salen en la respuesta ni en los registros) y traduce cada producto
  * a los campos de product_suppliers con las mismas reglas que la sincronización del panel
- * (src/lib/api/elitSync.ts): costo comparable en dólares, stock disponible y demora.
+ * (src/lib/api/elitSync.ts): costo comparable en dólares, stock disponible y demora. El costo es el precio más
+ * el impuesto interno (api/_shared/elitReglas.ts).
  */
+
+import { costoDeElit } from "./elitReglas.js";
 
 const ELIT_PRODUCTOS = "https://clientes.elit.com.ar/v1/api/productos";
 const POR_PAGINA = 100;
@@ -12,6 +15,8 @@ const ESPERA_MS = 20_000;
 export interface ProductoElit {
   id: number | string;
   precio?: number | string;
+  /** Porcentaje sobre el precio, aparte del IVA. Cero en la mayoría del catálogo. */
+  impuesto_interno?: number | string;
   moneda?: number | string;
   cotizacion?: number | string;
   nivel_stock?: string;
@@ -55,7 +60,7 @@ const entero = (valor: unknown) => Math.max(0, Math.round(numeroDeElit(valor)));
 export function camposDeElit(producto: ProductoElit): CamposDeElit {
   const moneda = String(producto.moneda ?? "2") === "1" ? "ARS" : "USD";
   const cotizacion = numeroDeElit(producto.cotizacion ?? 0) || null;
-  const costoOriginal = numeroDeElit(producto.precio ?? 0);
+  const costoOriginal = costoDeElit(numeroDeElit(producto.precio ?? 0), numeroDeElit(producto.impuesto_interno ?? 0));
   const costoEnDolares = moneda === "ARS" && cotizacion && cotizacion > 0 ? Number((costoOriginal / cotizacion).toFixed(4)) : costoOriginal;
 
   const inmediato = entero(producto.stock_deposito_cliente);
