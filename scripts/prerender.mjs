@@ -6,6 +6,8 @@
 //   - index.html: el inicio, con las categorías y los destacados.
 //   - un index.html por categoría, por producto y por página fija, con el título, la descripción, el canonical,
 //     Open Graph y los datos estructurados, más un resumen dentro de #root que la aplicación reemplaza al cargar.
+//   - un index.html por enlace que se manda por WhatsApp o por correo (el de opinar): la base, con el título, la
+//     descripción y la imagen que se ven en la vista previa del enlace en el chat.
 //   - sitemap.xml, desde la base.
 // Los productos con la etiqueta "prueba" no se prerenderizan ni entran al sitemap.
 // Los precios se refrescan con cada despliegue (el recálculo diario dispara uno si hay VERCEL_DEPLOY_HOOK_URL), y la
@@ -50,6 +52,22 @@ const ID_DE_LOS_DATOS_DE_LA_TIENDA = "datos-de-la-tienda";
 const MAXIMO_DE_MODULOS_PRECARGADOS = 30;
 /** La imagen que acompaña a un enlace compartido cuando la página no tiene una propia: la foto de portada. */
 const IMAGEN_DEL_SITIO = { ruta: "/portada/portada.jpg", ancho: 1600, alto: 1067 };
+/**
+ * Enlaces de páginas privadas que se mandan por WhatsApp o por correo. No tienen contenido propio ni entran al
+ * sitemap: son la base de la aplicación con su título, su descripción y su imagen, que es lo que muestra el chat
+ * como vista previa del enlace. Sin esto se ven con los datos generales de la tienda y la foto de portada.
+ * La imagen va en public/portada y mide 1200 × 630; lo que importa queda en el cuadrado del centro, por si se recorta.
+ */
+const ENLACES_QUE_SE_MANDAN = [
+  {
+    // El formulario para opinar sobre una compra. El título es el que pone src/pages/tienda/Opinar.tsx y la
+    // descripción sale de su encabezado: si cambia uno, cambiar el otro.
+    ruta: "/opinar",
+    titulo: "Tu opinión sobre la compra",
+    descripcion: "Te lleva un minuto y ayuda a quien está por comprar.",
+    imagen: { ruta: "/portada/opinar.jpg", ancho: 1200, alto: 630, texto: "¿Cómo te fue con tu compra?" },
+  },
+];
 // Direcciones de la aplicación que una categoría nunca puede pisar.
 const RESERVADOS = new Set([
   "api", "assets", "fonts", "marca", "portada", "email", "admin", "login", "reset-password", "registrarse", "buscar", "carrito",
@@ -178,6 +196,28 @@ function armarPagina(base, { titulo = null, descripcion = null, ruta, extraHead 
   const cabeza = `    <link rel="canonical" href="${escapar(sitio + ruta)}" />\n    <meta property="og:url" content="${escapar(sitio + ruta)}" />\n${resto}${enTodasLasPaginas.cabeza}`;
   html = html.replace("</head>", () => `${cabeza}  </head>`);
   return html.replace('<div id="root"></div>', () => `<div id="root"><div class="previa${inicio ? " previa-de-inicio" : ""}">${encabezadoEscrito()}${cuerpo}${enTodasLasPaginas.pie}</div></div>`);
+}
+
+/**
+ * La base de la aplicación con la vista previa propia de un enlace que se manda (ENLACES_QUE_SE_MANDAN). El cuerpo
+ * queda vacío, como en la base: la página la dibuja la aplicación. No lleva canonical ni og:url, porque el enlace
+ * que vale es el que se mandó, con sus datos en la dirección. Nunca se indexa.
+ */
+function armarEnlaceQueSeManda(base, { titulo, descripcion, imagen }) {
+  const completo = `${titulo} | ${NOMBRE}`;
+  let html = base.replace(/<title>[^<]*<\/title>/, () => `<title>${escapar(completo)}</title>`);
+  const metas = [
+    ["name", "description", descripcion],
+    ["name", "robots", "noindex,nofollow"],
+    ["property", "og:title", completo],
+    ["property", "og:description", descripcion],
+    ["property", "og:image", sitio + imagen.ruta],
+    ["property", "og:image:width", imagen.ancho],
+    ["property", "og:image:height", imagen.alto],
+    ["property", "og:image:alt", imagen.texto],
+  ];
+  for (const [atributo, nombre, contenido] of metas) html = conMeta(html, atributo, nombre, contenido);
+  return html;
 }
 
 /**
@@ -606,6 +646,10 @@ async function main() {
   const respaldo = join(dist, RESPALDO);
   if (!existsSync(respaldo)) writeFileSync(respaldo, armarBase(readFileSync(indice, "utf8")));
   const base = readFileSync(respaldo, "utf8");
+
+  // Los enlaces que se mandan no dependen de la base de datos: se escriben siempre.
+  for (const enlace of ENLACES_QUE_SE_MANDAN) escribirPagina(enlace.ruta, armarEnlaceQueSeManda(base, enlace));
+  console.log(`[prerender] Enlaces que se mandan con su vista previa: ${ENLACES_QUE_SE_MANDAN.map((e) => e.ruta).join(", ")}.`);
 
   if (!url || !clave) {
     console.log("[prerender] Sin VITE_SUPABASE_URL o VITE_SUPABASE_ANON_KEY: queda solo la base de la aplicación.");
