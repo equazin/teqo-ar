@@ -6,8 +6,11 @@
 //   - index.html: el inicio, con las categorías y los destacados.
 //   - un index.html por categoría, por producto y por página fija, con el título, la descripción, el canonical,
 //     Open Graph y los datos estructurados, más un resumen dentro de #root que la aplicación reemplaza al cargar.
-//   - un index.html por enlace que se manda por WhatsApp o por correo (el de opinar): la base, con el título, la
-//     descripción y la imagen que se ven en la vista previa del enlace en el chat.
+//   - una página por pantalla de la aplicación (la compra, el carrito, la cuenta, opinar, el panel): la base, con el
+//     título, la descripción y la imagen que se ven en la vista previa cuando se manda el enlace por WhatsApp.
+//   - compartir/indice.json: la lista de las imágenes para compartir que hay en el despliegue.
+// Cada enlace sale con su propia imagen: el inicio con la foto de portada, cada producto con su foto, y cada
+// categoría y cada página con su tarjeta (public/compartir, las genera scripts/compartir/generar.mjs).
 //   - sitemap.xml, desde la base.
 // Los productos con la etiqueta "prueba" no se prerenderizan ni entran al sitemap.
 // Los precios se refrescan con cada despliegue (el recálculo diario dispara uno si hay VERCEL_DEPLOY_HOOK_URL), y la
@@ -52,20 +55,82 @@ const ID_DE_LOS_DATOS_DE_LA_TIENDA = "datos-de-la-tienda";
 const MAXIMO_DE_MODULOS_PRECARGADOS = 30;
 /** La imagen que acompaña a un enlace compartido cuando la página no tiene una propia: la foto de portada. */
 const IMAGEN_DEL_SITIO = { ruta: "/portada/portada.jpg", ancho: 1600, alto: 1067 };
+/** Las imágenes para compartir (public/compartir): una por página y una por categoría, de 1200 × 630. */
+const CARPETA_DE_COMPARTIR = "compartir";
+const MEDIDAS_DE_LA_TARJETA = { ancho: 1200, alto: 630 };
 /**
- * Enlaces de páginas privadas que se mandan por WhatsApp o por correo. No tienen contenido propio ni entran al
- * sitemap: son la base de la aplicación con su título, su descripción y su imagen, que es lo que muestra el chat
- * como vista previa del enlace. Sin esto se ven con los datos generales de la tienda y la foto de portada.
- * La imagen va en public/portada y mide 1200 × 630; lo que importa queda en el cuadrado del centro, por si se recorta.
+ * Las pantallas que dibuja la aplicación y no llevan contenido escrito. Cada una es la base de la aplicación con su
+ * título, su descripción y su imagen, que es lo que muestra el chat como vista previa cuando se manda el enlace por
+ * WhatsApp o por correo; sin esto saldrían todas con los datos generales de la tienda y la foto de portada.
+ * No llevan canonical ni og:url, porque el enlace que vale es el que se mandó, con sus datos en la dirección, y no
+ * entran al sitemap. Las privadas (las que muestran datos de quien entra) además no se indexan.
+ * `archivo` es para las que no tienen una dirección fija: se escriben como dist/<archivo>.html y vercel.json manda
+ * ahí sus direcciones (/compra/:id y /clientes/:id).
+ * Los títulos son los que pone cada pantalla (usarSeo y src/components/RouteSeo.tsx): si cambia uno, cambiar el otro.
  */
-const ENLACES_QUE_SE_MANDAN = [
+const PAGINAS_DE_LA_APLICACION = [
   {
-    // El formulario para opinar sobre una compra. El título es el que pone src/pages/tienda/Opinar.tsx y la
-    // descripción sale de su encabezado: si cambia uno, cambiar el otro.
     ruta: "/opinar",
     titulo: "Tu opinión sobre la compra",
     descripcion: "Te lleva un minuto y ayuda a quien está por comprar.",
-    imagen: { ruta: "/portada/opinar.jpg", ancho: 1200, alto: 630, texto: "¿Cómo te fue con tu compra?" },
+    tarjeta: "opinar",
+    texto: "¿Cómo te fue con tu compra?",
+    privada: true,
+  },
+  {
+    ruta: "/opiniones",
+    titulo: "Opiniones de la tienda",
+    descripcion: "Opiniones de quienes compraron en Teqo: todas de compras verificadas.",
+    tarjeta: "opiniones",
+  },
+  {
+    ruta: "/arrepentimiento",
+    titulo: "Botón de arrepentimiento",
+    descripcion: "Revocá tu compra dentro de los 10 días corridos de recibirla, sin registro y con un código al instante.",
+    tarjeta: "arrepentimiento",
+  },
+  {
+    ruta: "/seguimiento",
+    titulo: "Seguir mi compra",
+    descripcion: "Seguí tu compra sin cuenta: con el email que usaste y el número de pedido que te mandamos.",
+    tarjeta: "seguimiento",
+    privada: true,
+  },
+  {
+    archivo: "aplicacion-compra",
+    titulo: "Tu compra",
+    descripcion: "El detalle de tu compra en Teqo: los productos, el pago y el estado del envío.",
+    tarjeta: "compra",
+    privada: true,
+  },
+  { ruta: "/carrito", titulo: "Carrito", descripcion: "Revisá los productos que elegiste y terminá tu compra.", tarjeta: "carrito", privada: true },
+  { ruta: "/cart", titulo: "Carrito", descripcion: "Revisá los productos que elegiste y terminá tu compra.", tarjeta: "carrito", privada: true },
+  {
+    ruta: "/checkout",
+    titulo: "Finalizar la compra",
+    descripcion: "Completá tus datos, elegí el envío y cómo pagás.",
+    tarjeta: "checkout",
+    privada: true,
+  },
+  {
+    ruta: "/cuenta",
+    titulo: "Mi cuenta",
+    descripcion: "Tus compras, puntos, facturas, cupones y datos en Teqo. Entrás con Google o con tu email y contraseña.",
+    tarjeta: "cuenta",
+    privada: true,
+  },
+  { ruta: "/buscar", titulo: "Buscar", descripcion: "Buscá por modelo o marca en el catálogo de Teqo.", tarjeta: "buscar" },
+  { ruta: "/comparar", titulo: "Comparar productos", descripcion: "Compará hasta tres productos lado a lado.", tarjeta: "comparar", privada: true },
+  { ruta: "/reset-password", titulo: "Nueva contraseña", descripcion: "Elegí una contraseña nueva para tu cuenta.", tarjeta: "contrasena", privada: true },
+  { ruta: "/login", titulo: "Ingresá al panel", descripcion: "Ingreso al panel de administración de Teqo.", tarjeta: "ingreso", privada: true },
+  { ruta: "/admin", titulo: "Panel", descripcion: "Panel de administración de Teqo.", tarjeta: "panel", privada: true },
+  { archivo: "aplicacion-panel", titulo: "Panel", descripcion: "Panel de administración de Teqo.", tarjeta: "panel", privada: true },
+  {
+    ruta: "/sistema-de-diseno",
+    titulo: "Sistema de diseño",
+    descripcion: "Los colores, las tipografías y los componentes de la tienda.",
+    tarjeta: "sistema-de-diseno",
+    privada: true,
   },
 ];
 // Direcciones de la aplicación que una categoría nunca puede pisar.
@@ -75,26 +140,45 @@ const RESERVADOS = new Set([
   "quienes-somos", "nosotros", "contacto",
   "clientes", "portal", "cart", "sitemap.xml", "robots.txt", "favicon.ico", "favicon.svg", "site.webmanifest",
   "aplicacion", "ofertas", "nuevos-ingresos", "arma-tu-pc", "comparar", "cuenta", "opinar", "opiniones", "regalos",
+  "aplicacion-compra", "aplicacion-panel", CARPETA_DE_COMPARTIR,
 ]);
-// Páginas fijas con contenido público: los mismos títulos y descripciones que pone la aplicación.
+// Páginas fijas con contenido público: los mismos títulos y descripciones que pone la aplicación. `tarjeta` es su
+// imagen para compartir (public/compartir).
 const PAGINAS_FIJAS = [
-  { ruta: "/ofertas", titulo: "Ofertas", descripcion: "Productos con precio rebajado: ves el precio anterior tachado y el precio final con IVA." },
-  { ruta: "/nuevos-ingresos", titulo: "Nuevos ingresos", descripcion: "Lo último que entró al catálogo." },
+  {
+    ruta: "/ofertas",
+    titulo: "Ofertas",
+    descripcion: "Productos con precio rebajado: ves el precio anterior tachado y el precio final con IVA.",
+    tarjeta: "ofertas",
+  },
+  { ruta: "/nuevos-ingresos", titulo: "Nuevos ingresos", descripcion: "Lo último que entró al catálogo.", tarjeta: "nuevos-ingresos" },
   // La misma descripción que src/pages/tienda/Regalos.tsx: si cambia una, cambiar la otra.
   {
     ruta: "/regalos",
     titulo: "Guía de regalos",
     descripcion: "Ideas con precio final, ordenadas por presupuesto. Elegí cuánto querés gastar y regalá en 6 cuotas sin interés.",
+    tarjeta: "regalos",
   },
   {
     ruta: "/arma-tu-pc",
     titulo: "Armá tu PC",
     descripcion: "Arrancá de una PC armada o elegí pieza por pieza: te mostramos solo lo compatible, con el precio de cada medio de pago.",
+    tarjeta: "arma-tu-pc",
   },
-  { ruta: "/ayuda", titulo: "Ayuda", descripcion: "Envíos, pagos, garantías, cambios y devoluciones en Teqo." },
-  { ruta: "/terminos", titulo: "Términos y condiciones", descripcion: "Términos y condiciones de compra en Teqo." },
-  { ruta: "/privacidad", titulo: "Política de privacidad", descripcion: "Cómo trata Teqo los datos personales de quienes compran en la tienda." },
-  { ruta: "/garantias", titulo: "Garantías y cambios", descripcion: "Garantías, cambios y devoluciones de los productos comprados en Teqo." },
+  { ruta: "/ayuda", titulo: "Ayuda", descripcion: "Envíos, pagos, garantías, cambios y devoluciones en Teqo.", tarjeta: "ayuda" },
+  { ruta: "/terminos", titulo: "Términos y condiciones", descripcion: "Términos y condiciones de compra en Teqo.", tarjeta: "terminos" },
+  {
+    ruta: "/privacidad",
+    titulo: "Política de privacidad",
+    descripcion: "Cómo trata Teqo los datos personales de quienes compran en la tienda.",
+    tarjeta: "privacidad",
+  },
+  {
+    ruta: "/garantias",
+    titulo: "Garantías y cambios",
+    descripcion: "Garantías, cambios y devoluciones de los productos comprados en Teqo.",
+    tarjeta: "garantias",
+  },
 ];
 
 function escapar(texto) {
@@ -156,6 +240,30 @@ function conMeta(html, atributo, nombre, contenido) {
   return patron.test(html) ? html.replace(patron, () => etiqueta) : html.replace("</head>", () => `    ${etiqueta}\n  </head>`);
 }
 
+/**
+ * La tarjeta con ese nombre como imagen para compartir, o null si no está en el despliegue (vite build copia
+ * public/ a dist/). `texto` es lo que dice la imagen, para quien no la ve.
+ */
+function tarjetaDe(nombre, texto) {
+  if (!nombre || !existsSync(join(dist, CARPETA_DE_COMPARTIR, `${nombre}.jpg`))) return null;
+  return { direccion: `${sitio}/${CARPETA_DE_COMPARTIR}/${nombre}.jpg`, ...MEDIDAS_DE_LA_TARJETA, texto };
+}
+
+/**
+ * Pone la imagen que acompaña al enlace compartido en lugar de la del sitio: una tarjeta, con sus medidas, o la
+ * foto de un producto, sin medidas porque no se conocen. Las etiquetas quedan juntas, que es como se leen.
+ */
+function conImagen(html, { direccion, ancho = null, alto = null, texto = null }) {
+  const etiquetas = [
+    `<meta property="og:image" content="${escapar(direccion)}" />`,
+    ...(ancho && alto ? [`<meta property="og:image:width" content="${escapar(ancho)}" />`, `<meta property="og:image:height" content="${escapar(alto)}" />`] : []),
+    ...(texto ? [`<meta property="og:image:alt" content="${escapar(texto)}" />`] : []),
+  ].join("\n    ");
+  const sinDetalle = html.replace(/\s*<meta property="og:image:(?:width|height|alt)" content="[^"]*" ?\/?>/g, "");
+  const patron = /<meta property="og:image" content="[^"]*" ?\/?>/;
+  return patron.test(sinDetalle) ? sinDetalle.replace(patron, () => etiquetas) : sinDetalle.replace("</head>", () => `    ${etiquetas}\n  </head>`);
+}
+
 /** La base de todas las páginas: la plantilla de Vite más lo que comparte todo el sitio al compartir un enlace. */
 function armarBase(original) {
   if (original.includes('property="og:image"')) return original;
@@ -170,7 +278,7 @@ function armarBase(original) {
 
 /**
  * Una página a partir de la base. Sin `titulo` conserva el título y la descripción de la base (el inicio).
- * `imagen` reemplaza a la del sitio y `tipo` al og:type.
+ * `imagen` (ver conImagen) reemplaza a la del sitio y `tipo` al og:type.
  */
 function armarPagina(base, { titulo = null, descripcion = null, ruta, extraHead = "", cuerpo, imagen = null, tipo = null, inicio = false }) {
   let html = base;
@@ -184,10 +292,7 @@ function armarPagina(base, { titulo = null, descripcion = null, ruta, extraHead 
     html = conMeta(html, "property", "og:description", descripcion);
   }
   if (tipo) html = conMeta(html, "property", "og:type", tipo);
-  if (imagen) {
-    html = html.replace(/\s*<meta property="og:image:(?:width|height)" content="[^"]*" \/>/g, "");
-    html = conMeta(html, "property", "og:image", imagen);
-  }
+  if (imagen) html = conImagen(html, imagen);
   // La precarga de la foto principal sube al comienzo: se pide antes que las tipografías y el código, que es lo que
   // decide cuándo se ve lo más grande de la pantalla.
   const fotos = extraHead.match(PRECARGA_DE_FOTO) ?? [];
@@ -199,25 +304,18 @@ function armarPagina(base, { titulo = null, descripcion = null, ruta, extraHead 
 }
 
 /**
- * La base de la aplicación con la vista previa propia de un enlace que se manda (ENLACES_QUE_SE_MANDAN). El cuerpo
- * queda vacío, como en la base: la página la dibuja la aplicación. No lleva canonical ni og:url, porque el enlace
- * que vale es el que se mandó, con sus datos en la dirección. Nunca se indexa.
+ * La base de la aplicación con la vista previa propia de una pantalla (PAGINAS_DE_LA_APLICACION). El cuerpo queda
+ * vacío, como en la base: la pantalla la dibuja la aplicación.
  */
-function armarEnlaceQueSeManda(base, { titulo, descripcion, imagen }) {
+function armarPaginaDeLaAplicacion(base, { titulo, descripcion, tarjeta, texto = null, privada = false }) {
   const completo = `${titulo} | ${NOMBRE}`;
   let html = base.replace(/<title>[^<]*<\/title>/, () => `<title>${escapar(completo)}</title>`);
-  const metas = [
-    ["name", "description", descripcion],
-    ["name", "robots", "noindex,nofollow"],
-    ["property", "og:title", completo],
-    ["property", "og:description", descripcion],
-    ["property", "og:image", sitio + imagen.ruta],
-    ["property", "og:image:width", imagen.ancho],
-    ["property", "og:image:height", imagen.alto],
-    ["property", "og:image:alt", imagen.texto],
-  ];
-  for (const [atributo, nombre, contenido] of metas) html = conMeta(html, atributo, nombre, contenido);
-  return html;
+  html = conMeta(html, "name", "description", descripcion);
+  if (privada) html = conMeta(html, "name", "robots", "noindex,nofollow");
+  html = conMeta(html, "property", "og:title", completo);
+  html = conMeta(html, "property", "og:description", descripcion);
+  const imagen = tarjetaDe(tarjeta, texto ?? titulo);
+  return imagen ? conImagen(html, imagen) : html;
 }
 
 /**
@@ -647,9 +745,23 @@ async function main() {
   if (!existsSync(respaldo)) writeFileSync(respaldo, armarBase(readFileSync(indice, "utf8")));
   const base = readFileSync(respaldo, "utf8");
 
-  // Los enlaces que se mandan no dependen de la base de datos: se escriben siempre.
-  for (const enlace of ENLACES_QUE_SE_MANDAN) escribirPagina(enlace.ruta, armarEnlaceQueSeManda(base, enlace));
-  console.log(`[prerender] Enlaces que se mandan con su vista previa: ${ENLACES_QUE_SE_MANDAN.map((e) => e.ruta).join(", ")}.`);
+  // Las pantallas de la aplicación no dependen de la base de datos: se escriben siempre.
+  for (const pagina of PAGINAS_DE_LA_APLICACION) {
+    const html = armarPaginaDeLaAplicacion(base, pagina);
+    if (pagina.archivo) writeFileSync(join(dist, `${pagina.archivo}.html`), html);
+    else escribirPagina(pagina.ruta, html);
+  }
+  // La lista de tarjetas del despliegue, para api/_tienda/pagina.ts, que arma la vista previa de lo que no tiene
+  // página escrita y no puede mirar estos archivos.
+  const carpetaDeCompartir = join(dist, CARPETA_DE_COMPARTIR);
+  const tarjetas = existsSync(carpetaDeCompartir)
+    ? readdirSync(carpetaDeCompartir)
+        .filter((archivo) => archivo.endsWith(".jpg"))
+        .map((archivo) => archivo.slice(0, -".jpg".length))
+        .sort()
+    : [];
+  if (tarjetas.length > 0) writeFileSync(join(carpetaDeCompartir, "indice.json"), JSON.stringify({ ...MEDIDAS_DE_LA_TARJETA, imagenes: tarjetas }));
+  console.log(`[prerender] ${PAGINAS_DE_LA_APLICACION.length} pantallas de la aplicación con su vista previa y ${tarjetas.length} imágenes para compartir.`);
 
   if (!url || !clave) {
     console.log("[prerender] Sin VITE_SUPABASE_URL o VITE_SUPABASE_ANON_KEY: queda solo la base de la aplicación.");
@@ -738,7 +850,10 @@ async function main() {
   const quienes = textosDeQuienesSomos();
   enTodasLasPaginas.cabeza = datosEscritos(tienda, ID_DE_LOS_DATOS_DE_LA_TIENDA);
   enTodasLasPaginas.pie = pieEscrito(tienda);
-  const fijas = [...PAGINAS_FIJAS, ...(quienes ? [{ ruta: RUTA_DE_QUIENES_SOMOS, titulo: quienes.titulo, descripcion: quienes.descripcion }] : [])];
+  const fijas = [
+    ...PAGINAS_FIJAS,
+    ...(quienes ? [{ ruta: RUTA_DE_QUIENES_SOMOS, titulo: quienes.titulo, descripcion: quienes.descripcion, tarjeta: "quienes-somos" }] : []),
+  ];
 
   // Inicio: las categorías con sus subcategorías, los destacados y las páginas fijas.
   const destacados = ordenados.filter((p) => p.destacado).slice(0, DESTACADOS_DEL_INICIO);
@@ -771,6 +886,15 @@ async function main() {
   // cuando responde la base. Las lee src/lib/tienda/catalogo.ts (categoriasConocidas).
   const categoriasEscritas = `    <script type="application/json" id="${ID_DE_LAS_CATEGORIAS}">${JSON.stringify(categoriasCrudas ?? []).replace(/</g, "\\u003c")}</script>\n`;
   const modulosDeLaCategoria = modulosDeLaPagina(base, "Categoria");
+  /** La tarjeta de la categoría o, si todavía no tiene, la de la categoría que la contiene. */
+  const tarjetaDeLaCategoria = (categoria) => {
+    for (const c of cadenaDe(categoria).reverse()) {
+      const tarjeta = tarjetaDe(`categoria-${c.slug}`, c.nombre);
+      if (tarjeta) return tarjeta;
+    }
+    return null;
+  };
+  let categoriasSinTarjeta = 0;
   for (const categoria of categorias) {
     const ids = idsDe(categoria);
     const suyos = ordenados.filter((p) => p.categoria_id !== null && p.categoria_id !== undefined && ids.has(Number(p.categoria_id))).slice(0, PRODUCTOS_POR_CATEGORIA);
@@ -805,8 +929,13 @@ async function main() {
         : {}),
     };
     const extraHead = jsonLd(coleccion, "categoria") + jsonLd(migasDe(cadena), "migas") + categoriasEscritas + modulosDeLaCategoria;
-    escribirPagina(ruta, armarPagina(base, { titulo: categoria.nombre, descripcion, ruta, extraHead, cuerpo }));
+    const imagen = tarjetaDeLaCategoria(categoria);
+    if (!imagen) categoriasSinTarjeta += 1;
+    escribirPagina(ruta, armarPagina(base, { titulo: categoria.nombre, descripcion, ruta, extraHead, cuerpo, imagen }));
     urls.push(sitio + ruta);
+  }
+  if (categoriasSinTarjeta > 0) {
+    console.warn(`[prerender] ${categoriasSinTarjeta} categorías sin imagen para compartir: salen con la foto de portada. Se generan con «npm run compartir».`);
   }
 
   // Páginas fijas: el título, la descripción y el canonical propios. Las que tienen texto (Ayuda y las legales) lo
@@ -818,7 +947,8 @@ async function main() {
     if (contenido) conTexto += 1;
     const cuerpo = `<main class="previa-cuerpo previa-texto">${migasEnlazadas([])}<h1>${escapar(fija.titulo)}</h1>${contenido || `<p>${escapar(fija.descripcion)}</p>`}</main>`;
     const extraHead = PAGINAS_CON_CONTENIDO_LEGAL.has(fija.ruta) ? legalEscrito : "";
-    escribirPagina(fija.ruta, armarPagina(base, { titulo: fija.titulo, descripcion: fija.descripcion, ruta: fija.ruta, extraHead, cuerpo }));
+    const imagen = tarjetaDe(fija.tarjeta, fija.titulo);
+    escribirPagina(fija.ruta, armarPagina(base, { titulo: fija.titulo, descripcion: fija.descripcion, ruta: fija.ruta, extraHead, cuerpo, imagen }));
     urls.push(sitio + fija.ruta);
   }
   console.log(`[prerender] Páginas fijas con su texto escrito: ${conTexto} de ${fijas.length} (Ayuda, Quiénes somos y las legales).`);
@@ -889,7 +1019,8 @@ async function main() {
       } · ${escapar(estadoDeStock(p))}</p><p>${escapar(descripcion)}</p>${
         specs.length > 0 ? `<table>${specs.map(([k, v]) => `<tr><th>${escapar(k)}</th><td>${escapar(v)}</td></tr>`).join("")}</table>` : ""
       }<p>Envío a domicilio a todo el país, salvo Tierra del Fuego. Configuración de fábrica.</p></div></div></main>`;
-    escribirPagina(ruta, armarPagina(base, { titulo: p.nombre, descripcion, ruta, extraHead, cuerpo, imagen, tipo: "product" }));
+    const imagenDelEnlace = imagen ? { direccion: imagen, texto: p.nombre } : null;
+    escribirPagina(ruta, armarPagina(base, { titulo: p.nombre, descripcion, ruta, extraHead, cuerpo, imagen: imagenDelEnlace, tipo: "product" }));
     urls.push(sitio + ruta);
     fichas += 1;
   }

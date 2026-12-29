@@ -1,0 +1,424 @@
+{
+  "_nota": "Qué dice cada imagen para compartir (public/compartir). Las genera scripts/compartir/generar.mjs. El rótulo va arriba en rojo; los renglones son el titular (el último va en rojo si hay dos); los íconos salen de iconos.json. Los textos van en español rioplatense, sin signos de exclamación, sin precios ni plazos y sin prometer nada que no se pueda probar.",
+  "paginas": [
+    {
+      "archivo": "ofertas",
+      "rotulo": "Ofertas",
+      "renglones": [
+        "Precios",
+        "rebajados"
+      ],
+      "iconos": [
+        "badge-percent"
+      ]
+    },
+    {
+      "archivo": "nuevos-ingresos",
+      "rotulo": "Nuevos ingresos",
+      "renglones": [
+        "Lo último",
+        "que entró"
+      ],
+      "iconos": [
+        "package-plus"
+      ]
+    },
+    {
+      "archivo": "regalos",
+      "rotulo": "Guía de regalos",
+      "renglones": [
+        "Ideas por",
+        "presupuesto"
+      ],
+      "iconos": [
+        "gift"
+      ]
+    },
+    {
+      "archivo": "arma-tu-pc",
+      "rotulo": "Armador de PC",
+      "renglones": [
+        "Armá tu PC",
+        "pieza por pieza"
+      ],
+      "iconos": [
+        "pc-case",
+        "cpu",
+        "placa-de-video"
+      ]
+    },
+    {
+      "archivo": "ayuda",
+      "rotulo": "Ayuda",
+      "renglones": [
+        "Envíos, pagos",
+        "y garantías"
+      ],
+      "iconos": [
+        "circle-help"
+      ]
+    },
+    {
+      "archivo": "terminos",
+      "rotulo": "Legales",
+      "renglones": [
+        "Términos",
+        "y condiciones"
+      ],
+      "iconos": [
+        "file-text"
+      ]
+    },
+    {
+      "archivo": "privacidad",
+      "rotulo": "Legales",
+      "renglones": [
+        "Política",
+        "de privacidad"
+      ],
+      "iconos": [
+        "lock"
+      ]
+    },
+    {
+      "archivo": "garantias",
+      "rotulo": "Ayuda",
+      "renglones": [
+        "Garantías",
+        "y cambios"
+      ],
+      "iconos": [
+        "shield-check"
+      ]
+    },
+    {
+      "archivo": "quienes-somos",
+      "rotulo": "Quiénes somos",
+      "renglones": [
+        "Tienda online",
+        "argentina"
+      ],
+      "iconos": [
+        "store"
+      ]
+    },
+    {
+      "archivo": "opiniones",
+      "rotulo": "Opiniones",
+      "renglones": [
+        "Lo que dicen",
+        "quienes compraron"
+      ],
+      "iconos": [
+        "message-square-quote"
+      ]
+    },
+    {
+      "archivo": "opinar",
+      "rotulo": "Tu opinión",
+      "renglones": [
+        "¿Cómo te fue",
+        "con tu compra?"
+      ],
+      "iconos": [
+        "estrella",
+        "estrella",
+        "estrella",
+        "estrella",
+        "estrella"
+      ]
+    },
+    {
+      "archivo": "arrepentimiento",
+      "rotulo": "Botón de arrepentimiento",
+      "renglones": [
+        "Revocá",
+        "tu compra"
+      ],
+      "iconos": [
+        "undo-2"
+      ]
+    },
+    {
+      "archivo": "seguimiento",
+      "rotulo": "Seguimiento",
+      "renglones": [
+        "Seguí",
+        "tu compra"
+      ],
+      "iconos": [
+        "truck"
+      ]
+    },
+    {
+      "archivo": "compra",
+      "rotulo": "Tu compra en Teqo",
+      "renglones": [
+        "Detalle, pago",
+        "y envío"
+      ],
+      "iconos": [
+        "package-check"
+      ]
+    },
+    {
+      "archivo": "carrito",
+      "rotulo": "Carrito",
+      "renglones": [
+        "Tu carrito"
+      ],
+      "iconos": [
+        "shopping-cart"
+      ]
+    },
+    {
+      "archivo": "checkout",
+      "rotulo": "Finalizar la compra",
+      "renglones": [
+        "Datos, envío",
+        "y pago"
+      ],
+      "iconos": [
+        "credit-card"
+      ]
+    },
+    {
+      "archivo": "cuenta",
+      "rotulo": "Mi cuenta",
+      "renglones": [
+        "Tus compras,",
+        "puntos y cupones"
+      ],
+      "iconos": [
+        "circle-user-round"
+      ]
+    },
+    {
+      "archivo": "buscar",
+      "rotulo": "Buscador",
+      "renglones": [
+        "Buscá por",
+        "modelo o marca"
+      ],
+      "iconos": [
+        "search"
+      ]
+    },
+    {
+      "archivo": "comparar",
+      "rotulo": "Comparador",
+      "renglones": [
+        "Compará hasta",
+        "tres productos"
+      ],
+      "iconos": [
+        "scale"
+      ]
+    },
+    {
+      "archivo": "contrasena",
+      "rotulo": "Tu cuenta",
+      "renglones": [
+        "Nueva",
+        "contraseña"
+      ],
+      "iconos": [
+        "key-round"
+      ]
+    },
+    {
+      "archivo": "panel",
+      "rotulo": "Panel de Teqo",
+      "renglones": [
+        "Gestión",
+        "de la tienda"
+      ],
+      "iconos": [
+        "layout-dashboard"
+      ]
+    },
+    {
+      "archivo": "ingreso",
+      "rotulo": "Panel de Teqo",
+      "renglones": [
+        "Ingresá",
+        "al panel"
+      ],
+      "iconos": [
+        "log-in"
+      ]
+    },
+    {
+      "archivo": "sistema-de-diseno",
+      "rotulo": "Marca",
+      "renglones": [
+        "Sistema",
+        "de diseño"
+      ],
+      "iconos": [
+        "palette"
+      ]
+    }
+  ],
+  "categorias": {
+    "_nota": "Una imagen por categoría, con el nombre que tiene en la base: se llama categoria-<slug>.jpg. El rótulo es la categoría que la contiene o, en las principales, el de acá. Una categoría sin íconos propios usa los de la que la contiene. En \"renglones\" se puede fijar a mano cómo se parte un nombre.",
+    "rotulo_de_las_principales": "Catálogo",
+    "iconos_por_defecto": [
+      "layout-grid"
+    ],
+    "iconos": {
+      "notebooks": [
+        "laptop"
+      ],
+      "notebooks-gamer": [
+        "laptop",
+        "gamepad-2"
+      ],
+      "gaming": [
+        "gamepad-2"
+      ],
+      "joysticks-y-volantes": [
+        "joystick",
+        "gamepad-2"
+      ],
+      "streaming": [
+        "mic",
+        "webcam"
+      ],
+      "consolas": [
+        "gamepad"
+      ],
+      "sillas-y-escritorios": [
+        "armchair",
+        "lamp-desk"
+      ],
+      "sim-racing": [
+        "volante",
+        "gauge"
+      ],
+      "volantes-y-pedaleras": [
+        "volante"
+      ],
+      "cockpits-y-bases": [
+        "armchair"
+      ],
+      "accesorios-para-sim-racing": [
+        "gauge",
+        "flag"
+      ],
+      "monitores": [
+        "monitor"
+      ],
+      "monitores-para-jugar": [
+        "monitor-play"
+      ],
+      "soportes-de-monitor": [
+        "monitor-up"
+      ],
+      "smart-tv": [
+        "tv"
+      ],
+      "pantallas-y-soportes-para-proyector": [
+        "projector",
+        "presentation"
+      ],
+      "perifericos": [
+        "keyboard",
+        "mouse",
+        "headphones"
+      ],
+      "teclados": [
+        "keyboard"
+      ],
+      "mouse": [
+        "mouse"
+      ],
+      "auriculares": [
+        "headphones"
+      ],
+      "parlantes": [
+        "speaker"
+      ],
+      "webcams": [
+        "webcam"
+      ],
+      "mousepads": [
+        "square-mouse-pointer"
+      ],
+      "combos-de-teclado-y-mouse": [
+        "keyboard",
+        "mouse"
+      ],
+      "impresoras": [
+        "printer"
+      ],
+      "accesorios-y-red": [
+        "usb",
+        "cable",
+        "router"
+      ],
+      "ssd-externos-y-pendrives": [
+        "hard-drive",
+        "usb"
+      ],
+      "hubs-y-adaptadores": [
+        "cable"
+      ],
+      "cargadores": [
+        "battery-charging"
+      ],
+      "mochilas-y-fundas": [
+        "backpack"
+      ],
+      "routers-y-wifi": [
+        "router",
+        "wifi"
+      ],
+      "estabilizadores-y-ups": [
+        "zap"
+      ],
+      "soportes-para-celular-y-tablet": [
+        "smartphone",
+        "tablet"
+      ],
+      "pc-y-componentes": [
+        "cpu",
+        "placa-de-video",
+        "memory-stick"
+      ],
+      "mini-pc": [
+        "pc-case"
+      ],
+      "procesadores": [
+        "cpu"
+      ],
+      "motherboards": [
+        "circuit-board"
+      ],
+      "placas-de-video": [
+        "placa-de-video"
+      ],
+      "memorias-ram": [
+        "memory-stick"
+      ],
+      "discos-internos": [
+        "hard-drive"
+      ],
+      "fuentes": [
+        "plug-zap"
+      ],
+      "gabinetes": [
+        "pc-case"
+      ],
+      "coolers-y-refrigeracion": [
+        "fan",
+        "snowflake"
+      ]
+    },
+    "renglones": {
+      "pc-y-componentes": [
+        "PC y componentes"
+      ]
+    }
+  }
+}

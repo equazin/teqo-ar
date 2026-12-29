@@ -56,4 +56,5 @@ hasta que se toca; lo nuevo se escribe en español.
 - Instalar: `npm install` (Node 22)
 - Desarrollo: `npm run dev` (http://localhost:8080)
 - Chequeos: `npm run check` (typecheck, lint, test y build)
+- Imágenes para compartir (una por página y por categoría, en `public/compartir`): `npm run compartir`
 - Migraciones: `supabase db push` contra el proyecto de Teqo

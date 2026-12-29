@@ -184,11 +184,11 @@
     },
     {
       "source": "/compra/:id",
-      "destination": "/aplicacion"
+      "destination": "/aplicacion-compra"
     },
     {
       "source": "/clientes/:id",
-      "destination": "/aplicacion"
+      "destination": "/aplicacion-panel"
     },
     {
       "source": "/:categoria([a-z0-9][a-z0-9-]*)",
