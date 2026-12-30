@@ -175,6 +175,10 @@
       "destination": "/api/proveedores?proveedor=elit"
     },
     {
+      "source": "/api/mercadolibre/retorno",
+      "destination": "/api/tienda?modulo=mercadolibre&recurso=retorno"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/$1"
     },

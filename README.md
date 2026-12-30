@@ -83,6 +83,16 @@ pedidos, los pagos y la auditoría.
   su ficha (`q=get_meta`, campo `pictures[].source`), se revisa que sean imágenes de un tamaño que sirva y se guarda
   una copia en el depósito `products` (carpeta `air/`). Nunca pisa una foto ya cargada. Hasta 12 productos por
   corrida; lo que AIR no tiene se vuelve a preguntar a los 7 días (`api/_shared/airFotos.ts`).
+- Mercado Libre, etapa 1 de [docs/plan-mercadolibre.md](docs/plan-mercadolibre.md), en solo lectura: vincula la cuenta y
+  muestra, por cada producto de AIR, cuánto queda después del cargo por vender, el envío, los impuestos, la publicidad y
+  el costo, con el stock de Rosario. No publica ni cambia nada en Mercado Libre. Solo para administradores, en las
+  pantallas Publicaciones y ganancia y Ajustes de Mercado Libre (`api/_tienda/mercadolibre.ts`, módulo `mercadolibre`; las reglas están en
+  `api/_shared/mercadolibreReglas.ts`). Falta para usarlo: aplicar la migración 183 en una sola transacción y antes de
+  publicar el código (AIR ya escribe sus columnas nuevas); registrar en la aplicación de Mercado Libre la dirección
+  `<VITE_SITE_URL>/api/mercadolibre/retorno`; y cargar en Vercel `MERCADOLIBRE_APP_ID`, `MERCADOLIBRE_CLIENT_SECRET` y
+  `MERCADOLIBRE_CLAVE_DE_CIFRADO` (`.env.example`). Los permisos de la cuenta se guardan cifrados en la base: si cambia la
+  clave de cifrado hay que vincular de nuevo. Los mantiene al día una tarea diaria de la base (`tienda-mercadolibre`). Con
+  `npm run dev` no se puede probar, porque `/api/tienda` solo se atiende en Vercel. Todavía no se probó con la cuenta real.
 - Fotos: un producto sin foto no se puede publicar (lo impide la base, migración 164; la imagen de relleno no cuenta).
   La pantalla Imágenes del panel busca fotos oficiales por marca y número de parte, solo en el sitio del fabricante
   (`api/image-finder.ts`, con sesión de administrador o vendedor y la clave `SERPER_API_KEY`); cada foto la aprueba una

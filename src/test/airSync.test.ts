@@ -214,6 +214,9 @@ describe("air sync flows", () => {
       sourceCostPrice: 22,
       sourceCurrency: "USD",
       stockAvailable: 63,
+      stockPorDeposito: { ros: 63, lug: 39, cba: 0, mza: 0 },
+      impuestoInterno: 2,
+      impuestoInternoAlicuota: 10,
       // Un artículo en oferta es tan vendible como cualquiera: antes quedaba inactivo.
       active: true,
       ivaRate: 10.5,
@@ -230,6 +233,33 @@ describe("air sync flows", () => {
       { codigo: "1", descrip: "A", precio: 10, ros: { name: "", fisico: 0, disponible: 0, entrante: 0 }, lug: { name: "", fisico: 7, disponible: 7, entrante: 0 }, cba: { name: "", fisico: 9, disponible: 9, entrante: 0 } },
     ]);
     expect(registros()[0]).toMatchObject({ stockAvailable: 7, leadTimeDays: 3, metadata: { air_stock_otros_depositos: "9" } });
+    expect(registros()[0].stockPorDeposito).toEqual({ ros: 0, lug: 7, cba: 9, mza: 0 });
+  });
+
+  it("los tres recorridos completos también llevan el stock por depósito y el impuesto interno", async () => {
+    const articulo = {
+      codigo: "8",
+      descrip: "Con impuesto interno",
+      precio: 100,
+      impuesto_interno: { alicuota: 10.5, base_imponible: 100, impuesto_determinado: 10.5 },
+      ros: { disponible: 2, entrante: 1 },
+      mza: { disponible: 4 },
+    };
+    fetchAllAirProductsMock.mockResolvedValue([articulo]);
+    fetchAllAirSypMock.mockResolvedValue([articulo]);
+
+    for (const recorrido of [syncAirCatalog, syncAirPricesStock, syncAirIncomingCatalog]) {
+      syncSupplierCatalogRecordsMock.mockClear();
+      await recorrido();
+      expect(registros()[0], recorrido.name).toMatchObject({
+        costPrice: 110.5,
+        sourceCostPrice: 110.5,
+        stockAvailable: 2,
+        stockPorDeposito: { ros: 2, lug: 0, cba: 0, mza: 4 },
+        impuestoInterno: 10.5,
+        impuestoInternoAlicuota: 10.5,
+      });
+    }
   });
 
   it("pasa los precios en pesos a dólares con la cotización de AIR, que pide una sola vez", async () => {

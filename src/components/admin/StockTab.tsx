@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { backend, hasBackendUrl } from "@/lib/api/backend";
 import {
@@ -299,19 +300,32 @@ export function StockTab({ isDark: _isDark = true }: Props) {
   async function saveEdit(sourceId: string, productId: number) {
     setSaving(true);
 
-    await supabase
+    const codigo = editForm.external_id || null;
+    const codigoAnterior = sources[productId]?.find((source) => source.id === sourceId)?.external_id || null;
+    // Con otro código, lo que el mayorista informó en su última lectura es de otro artículo: queda como sin leer hasta
+    // la próxima, y Mercado Libre no lo publica ni calcula su ganancia con esos datos. La fecha de lectura no se toca:
+    // de ella salen las 48 horas de espera antes de dejar sin stock lo que un mayorista deja de informar.
+    const sinLeer = codigo === codigoAnterior ? {} : { stock_por_deposito: null, impuesto_interno: null, impuesto_interno_alicuota: null };
+
+    const { error } = await supabase
       .from("product_suppliers")
       .update({
         cost_price: editForm.cost_price,
         stock_available: editForm.stock_available,
         price_multiplier: editForm.price_multiplier,
         lead_time_days: editForm.lead_time_days,
-        external_id: editForm.external_id || null,
+        external_id: codigo,
+        ...sinLeer,
       })
       .eq("id", sourceId);
 
-    setEditingRow(null);
     setSaving(false);
+    if (error) {
+      toast.error("No se pudieron guardar los cambios del proveedor.");
+      return;
+    }
+
+    setEditingRow(null);
     await refreshSources(productId);
   }
 

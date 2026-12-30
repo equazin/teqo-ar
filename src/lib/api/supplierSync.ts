@@ -22,6 +22,12 @@ export interface SupplierCatalogRecord {
   sourceCurrency?: "USD" | "ARS";
   sourceCostPrice?: number | null;
   sourceExchangeRate?: number | null;
+  /** Lo disponible en cada depósito del mayorista. Hoy lo informa solo AIR; sin este dato la columna no se toca. */
+  stockPorDeposito?: Record<string, number>;
+  /** El impuesto interno que ya está sumado en sourceCostPrice, en la misma moneda. Hoy, solo AIR. */
+  impuestoInterno?: number;
+  /** La alícuota de ese impuesto, en porcentaje. Hoy, solo AIR. */
+  impuestoInternoAlicuota?: number;
   forceCreate?: boolean;
   metadata?: Record<string, unknown> | null;
 }
@@ -990,6 +996,11 @@ async function upsertSupplierOffer(
     active: record.active,
     external_id: record.supplierExternalId,
     last_synced_at: new Date().toISOString(),
+    // Solo si el mayorista las informa: los demás siguen escribiendo las mismas columnas de siempre. Son de la
+    // migración 183, que se aplica antes de publicar este código.
+    ...(record.stockPorDeposito !== undefined ? { stock_por_deposito: record.stockPorDeposito } : {}),
+    ...(record.impuestoInterno !== undefined ? { impuesto_interno: record.impuestoInterno } : {}),
+    ...(record.impuestoInternoAlicuota !== undefined ? { impuesto_interno_alicuota: record.impuestoInternoAlicuota } : {}),
   };
 
   if (options.priceOnly) {

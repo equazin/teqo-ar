@@ -24,6 +24,8 @@ const TransferenciaTab = lazy(() => import("@/components/admin/TransferenciaTab"
 const SinTerminarTab = lazy(() => import("@/components/admin/SinTerminarTab").then((m) => ({ default: m.SinTerminarTab })));
 const PreventaTab = lazy(() => import("@/components/admin/PreventaTab").then((m) => ({ default: m.PreventaTab })));
 const OpinionesTab = lazy(() => import("@/components/admin/OpinionesTab").then((m) => ({ default: m.OpinionesTab })));
+const MercadoLibrePublicaciones = lazy(() => import("@/components/admin/MercadoLibrePublicaciones").then((m) => ({ default: m.MercadoLibrePublicaciones })));
+const MercadoLibreAjustes = lazy(() => import("@/components/admin/MercadoLibreAjustes").then((m) => ({ default: m.MercadoLibreAjustes })));
 const ArrepentimientosTab = lazy(() => import("@/components/admin/ArrepentimientosTab").then((m) => ({ default: m.ArrepentimientosTab })));
 const SeccionesInicioTab = lazy(() => import("@/components/admin/SeccionesInicioTab").then((m) => ({ default: m.SeccionesInicioTab })));
 const PortadaTab = lazy(() => import("@/components/admin/PortadaTab").then((m) => ({ default: m.PortadaTab })));
@@ -207,6 +209,15 @@ export function AdminCommercialTabs({
 
       <KeepAliveTab active={activeTab === "opiniones"} id="opiniones">
         <OpinionesTab isAdmin={isAdmin} onVerCompra={onVerCompra} onCambio={onOpinionesCambiaron} />
+      </KeepAliveTab>
+
+      {/* Muestran costo y ganancia: sin rol de administrador ni se montan. */}
+      <KeepAliveTab active={isAdmin && activeTab === "ml_publicaciones"} id="ml_publicaciones">
+        <MercadoLibrePublicaciones activa={activeTab === "ml_publicaciones"} onNavigateTab={onNavigateTab} />
+      </KeepAliveTab>
+
+      <KeepAliveTab active={isAdmin && activeTab === "ml_ajustes"} id="ml_ajustes">
+        <MercadoLibreAjustes activa={activeTab === "ml_ajustes"} />
       </KeepAliveTab>
 
       <KeepAliveTab active={activeTab === "transferencia"} id="transferencia">

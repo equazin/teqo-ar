@@ -3,7 +3,7 @@ import {
   ClipboardList, Layers, CheckCircle2, MessageSquare, Users, UserPlus,
   CreditCard, Bell, FileText, BarChart2, Building2, Bookmark, Wifi,
   ShieldCheck, ShieldAlert, History, ShoppingBag, ShoppingCart, RotateCcw, Handshake, LifeBuoy,
-  Ticket, Globe, Activity, Megaphone, PackagePlus, Cpu, Monitor, Wrench, Star, CalendarClock, type LucideIcon,
+  Ticket, Globe, Activity, Megaphone, PackagePlus, Cpu, Monitor, Wrench, Star, CalendarClock, Store, Calculator, SlidersHorizontal, type LucideIcon,
 } from "lucide-react";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -17,9 +17,10 @@ export type Tab =
   | "invoices" | "reports"
   | "suppliers" | "brands" | "pricing" | "dolar" | "envios" | "pagos" | "transferencia" | "arrepentimientos" | "textos_legales" | "supplier_sync" | "stock" | "serials"
   | "movements" | "purchase_orders" | "rma" | "price_agreements" | "marketing" | "webhooks" | "activity" | "admin_management"
-  | "pc_armadas" | "servicios_tienda" | "portada" | "secciones_inicio";
+  | "pc_armadas" | "servicios_tienda" | "portada" | "secciones_inicio"
+  | "ml_publicaciones" | "ml_ajustes";
 
-export type ModuleId = "top" | "catalogo" | "armador" | "pedidos" | "vendedores" | "clientes" | "finanzas" | "marketing" | "inventario" | "configuracion" | "sistema" | "legal";
+export type ModuleId = "top" | "catalogo" | "armador" | "pedidos" | "vendedores" | "clientes" | "finanzas" | "marketing" | "inventario" | "configuracion" | "sistema" | "legal" | "mercadolibre";
 
 export interface NavItem {
   id: Tab;
@@ -83,6 +84,16 @@ const NAV_MODULES_COMPLETOS: NavModule[] = [
       { id: "preventa",     label: "Preventa",     icon: CalendarClock, manageOrders: true },
       { id: "opiniones",    label: "Opiniones",    icon: Star,          manageOrders: true },
       { id: "approvals",    label: "Aprobaciones", icon: CheckCircle2,  manageOrders: true },
+    ],
+  },
+  {
+    id: "mercadolibre",
+    label: "Mercado Libre",
+    icon: Store,
+    // Todo el módulo muestra costo y ganancia: solo administradores, igual que en el servidor.
+    items: [
+      { id: "ml_publicaciones", label: "Publicaciones y ganancia", icon: Calculator,        adminOnly: true },
+      { id: "ml_ajustes",       label: "Ajustes",                  icon: SlidersHorizontal, adminOnly: true },
     ],
   },
   {
@@ -190,9 +201,10 @@ const TABS_MAYORISTAS = new Set<Tab>([
 
 /**
  * Al revés que TABS_MAYORISTAS: lo que solo existe en la tienda y el portal mayorista no muestra. Las opiniones son
- * de compras verificadas de la tienda (se piden por mail a quien recibió su compra) y la preventa es de la vidriera.
+ * de compras verificadas de la tienda (se piden por mail a quien recibió su compra), la preventa es de la vidriera y
+ * Mercado Libre es otro canal de venta de la tienda.
  */
-const TABS_DE_LA_TIENDA = new Set<Tab>(["opiniones", "preventa"]);
+const TABS_DE_LA_TIENDA = new Set<Tab>(["opiniones", "preventa", "ml_publicaciones", "ml_ajustes"]);
 
 /**
  * Lo que cambia de nombre en la tienda: no hay clientes mayoristas con ficha, así que la pestaña de clientes muestra
@@ -205,7 +217,7 @@ const NOMBRES_EN_LA_TIENDA: { modulos: Partial<Record<ModuleId, string>>; pestan
 
 export const NAV_MODULES: NavModule[] =
   MODO_TIENDA === "mayorista"
-    ? NAV_MODULES_COMPLETOS.map((modulo) => ({ ...modulo, items: modulo.items.filter((item) => !TABS_DE_LA_TIENDA.has(item.id)) }))
+    ? NAV_MODULES_COMPLETOS.map((modulo) => ({ ...modulo, items: modulo.items.filter((item) => !TABS_DE_LA_TIENDA.has(item.id)) })).filter((modulo) => modulo.items.length > 0)
     : NAV_MODULES_COMPLETOS.map((modulo) => ({
         ...modulo,
         label: NOMBRES_EN_LA_TIENDA.modulos[modulo.id] ?? modulo.label,

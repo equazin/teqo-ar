@@ -12,6 +12,9 @@
  *   dólares con la cotización que AIR informa al ingresar.
  * - Stock: la suma de lo disponible en los depósitos elegidos en el panel (por defecto, Rosario). "General" no se
  *   ofrece: no es la suma de los otros y no está documentado qué cuenta.
+ * - Aparte, para Mercado Libre: lo disponible en cada depósito y el impuesto interno que ya está dentro del costo.
+ *   No cambian el costo, el stock ni el precio de la tienda. Sus tres columnas las crea la migración 183, que se
+ *   aplica ANTES de publicar este código: sin ellas la base rechaza la fila entera y AIR deja de actualizarse.
  */
 
 export type DepositoDeAir = "ros" | "lug" | "cba" | "mza";
@@ -24,6 +27,12 @@ export const DEPOSITOS_DE_AIR: ReadonlyArray<{ clave: DepositoDeAir; nombre: str
 ];
 
 export const DEPOSITOS_POR_DEFECTO: readonly DepositoDeAir[] = ["ros"];
+
+/** Lo que se guarda en stock_por_deposito cuando AIR deja de ofrecer un artículo. En nulo diría "falta leer AIR". */
+const SIN_STOCK_EN_NINGUN_DEPOSITO: Readonly<Record<DepositoDeAir, number>> = { ros: 0, lug: 0, cba: 0, mza: 0 };
+
+/** Lo más grande que entra en impuesto_interno_alicuota, numeric(6,2). Un dato pasado de eso frenaría toda la tanda. */
+const ALICUOTA_MAXIMA = 9999.99;
 
 /** Días que suma un producto que no está en Rosario y viaja desde otro depósito. */
 const DEMORA_DESDE_OTRO_DEPOSITO = 3;
@@ -66,6 +75,12 @@ export interface CamposDeAir {
   stock_available: number;
   /** Unidades en camino a los depósitos que cuentan: son las que se pueden ofrecer en preventa. */
   stock_entrante: number;
+  /** Lo disponible en cada depósito, cuente o no como stock de la tienda. */
+  stock_por_deposito: Record<DepositoDeAir, number>;
+  /** El impuesto interno que ya está sumado en source_cost_price, en la misma moneda. Cero si el artículo no lleva. */
+  impuesto_interno: number;
+  /** La alícuota del impuesto interno que informa AIR, en porcentaje. */
+  impuesto_interno_alicuota: number;
   active: boolean;
   lead_time_days: number;
 }
@@ -129,12 +144,23 @@ function impuestoInterno(articulo: ArticuloDeAir, precio: number): number {
   return (base * alicuota) / 100;
 }
 
+const disponibleEn = (articulo: ArticuloDeAir, clave: DepositoDeAir) => Math.max(0, Math.floor(numeroDeAir(articulo[clave]?.disponible)));
+
+/** Lo disponible en cada depósito. Siempre van los cuatro: el que AIR no informa vale cero. */
+export function stockPorDepositoDeAir(articulo: ArticuloDeAir): Record<DepositoDeAir, number> {
+  return {
+    ros: disponibleEn(articulo, "ros"),
+    lug: disponibleEn(articulo, "lug"),
+    cba: disponibleEn(articulo, "cba"),
+    mza: disponibleEn(articulo, "mza"),
+  };
+}
+
 /** Lo disponible en los depósitos elegidos y la demora si no hay nada en Rosario. */
 export function stockDeAir(articulo: ArticuloDeAir, depositos: readonly DepositoDeAir[]): { disponible: number; demora: number } {
   const elegidos = depositos.length > 0 ? depositos : DEPOSITOS_POR_DEFECTO;
-  const de = (clave: DepositoDeAir) => Math.max(0, Math.floor(numeroDeAir(articulo[clave]?.disponible)));
-  const disponible = elegidos.reduce((total, clave) => total + de(clave), 0);
-  const enRosario = elegidos.includes("ros") ? de("ros") : 0;
+  const disponible = elegidos.reduce((total, clave) => total + disponibleEn(articulo, clave), 0);
+  const enRosario = elegidos.includes("ros") ? disponibleEn(articulo, "ros") : 0;
   return { disponible, demora: disponible > 0 && enRosario <= 0 ? DEMORA_DESDE_OTRO_DEPOSITO : 0 };
 }
 
@@ -157,7 +183,7 @@ export function entranteDeAirEn(articulo: ArticuloDeAir, depositos: readonly Dep
 }
 
 /**
- * Costo comparable en dólares, stock y demora de un artículo de AIR.
+ * Costo comparable en dólares, stock (el total y el de cada depósito), impuesto interno y demora de un artículo de AIR.
  * `cotizacion` es el dólar que AIR informa al ingresar (campo cotiza); solo hace falta para los precios en pesos.
  */
 export function camposDeAir(articulo: ArticuloDeAir, opciones: { cotizacion: number | null; depositos: readonly DepositoDeAir[] }): LecturaDeArticulo {
@@ -168,7 +194,8 @@ export function camposDeAir(articulo: ArticuloDeAir, opciones: { cotizacion: num
   const cotizacion = opciones.cotizacion && opciones.cotizacion > 0 ? opciones.cotizacion : null;
   if (moneda === "ARS" && !cotizacion) return { ok: false, motivo: "moneda" };
 
-  const original = redondear(precio + impuestoInterno(articulo, precio), 4);
+  const interno = impuestoInterno(articulo, precio);
+  const original = redondear(precio + interno, 4);
   const enDolares = moneda === "ARS" ? redondear(original / (cotizacion as number), 4) : original;
   const { disponible, demora } = stockDeAir(articulo, opciones.depositos);
   return {
@@ -180,6 +207,10 @@ export function camposDeAir(articulo: ArticuloDeAir, opciones: { cotizacion: num
       source_exchange_rate: cotizacion,
       stock_available: disponible,
       stock_entrante: entranteDeAirEn(articulo, opciones.depositos),
+      stock_por_deposito: stockPorDepositoDeAir(articulo),
+      // La base no acepta negativos en estas dos columnas, y una sola fila rechazada frena toda la tanda.
+      impuesto_interno: Math.max(0, redondear(interno, 4)),
+      impuesto_interno_alicuota: redondear(Math.min(ALICUOTA_MAXIMA, Math.max(0, numeroDeAir(articulo.impuesto_interno?.alicuota))), 2),
       active: true,
       lead_time_days: demora,
     },
@@ -204,7 +235,7 @@ export interface FilaDeAir {
 export interface CambiosDeAir {
   /** Filas con el costo, el stock y los entrantes que informó AIR. */
   encontradas: Array<Record<string, unknown>>;
-  /** Filas que quedan sin stock ni entrantes y conservan el último costo. */
+  /** Filas que quedan sin stock en ningún depósito ni entrantes, y conservan el último costo y su impuesto interno. */
   sinStock: Array<Record<string, unknown>>;
   /** Productos a los que hay que pasarles costo o stock nuevos. */
   cambiados: number[];
@@ -251,7 +282,7 @@ export function cambiosDeAir(
     const entrante = fila.stock_entrante ?? 0;
     const dejarSinStock = () => {
       if (stock !== 0) cambiados.add(fila.product_id);
-      cambios.sinStock.push({ ...base, stock_available: 0, stock_entrante: 0 });
+      cambios.sinStock.push({ ...base, stock_available: 0, stock_entrante: 0, stock_por_deposito: { ...SIN_STOCK_EN_NINGUN_DEPOSITO } });
     };
 
     if (!lectura.consultados.has(clave)) {

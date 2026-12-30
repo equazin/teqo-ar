@@ -1,9 +1,45 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { base, escrituras } = vi.hoisted(() => ({
+  // Las filas que devuelve cada tabla al leerla.
+  base: {} as Record<string, Array<Record<string, unknown>>>,
+  // Lo que se mandó a escribir, en orden.
+  escrituras: [] as Array<{ tabla: string; operacion: string; valores: Record<string, unknown> }>,
+}));
+
+vi.mock("@/lib/supabase", () => ({
+  supabase: {
+    from: (tabla: string) => {
+      let escrito: Record<string, unknown> | null = null;
+      const respuesta = () => ({ data: escrito ? [{ id: 900, ...escrito }] : (base[tabla] ?? []), error: null });
+      const una = async () => ({ data: respuesta().data[0] ?? null, error: null });
+      const anotar = (operacion: string) => (valores: Record<string, unknown>) => {
+        escrituras.push({ tabla, operacion, valores });
+        escrito = valores;
+        return consulta;
+      };
+      const consulta: Record<string, unknown> = {
+        insert: anotar("insert"),
+        update: anotar("update"),
+        upsert: anotar("upsert"),
+        single: una,
+        maybeSingle: una,
+        then: (resolver: (valor: unknown) => unknown, fallar: (error: unknown) => unknown) => Promise.resolve(respuesta()).then(resolver, fallar),
+      };
+      for (const paso of ["select", "eq", "neq", "in", "ilike", "order", "range", "limit"]) consulta[paso] = () => consulta;
+      return consulta;
+    },
+  },
+}));
+
+vi.mock("@/lib/api/priceHistory", () => ({ recordPriceChange: vi.fn() }));
+
 import {
   choosePreferredSupplier,
   findMatchingCatalogProduct,
   findProductByExactCode,
   isReliableProductCode,
+  syncSupplierCatalogRecords,
   type SupplierCatalogRecord,
 } from "@/lib/api/supplierSync";
 
@@ -359,3 +395,70 @@ describe("emparejar solo por código idéntico (AIR)", () => {
   });
 });
 
+describe("lo que se guarda en la fila del mayorista", () => {
+  const COLUMNAS_NUEVAS = ["stock_por_deposito", "impuesto_interno", "impuesto_interno_alicuota"];
+  const producto = { id: 7, sku: "KB-100", name: "Teclado", external_id: "37312", cost_price: 22, stock: 3, active: true, specs: {} };
+  const oferta = { id: "fila-7", product_id: 7, supplier_id: "mayorista", external_id: "37312", cost_price: 22, stock_available: 3, stock_reserved: 0, price_multiplier: 1, lead_time_days: 2, is_preferred: true, active: true };
+  const registro = (cambios: Partial<SupplierCatalogRecord> = {}): SupplierCatalogRecord => ({
+    supplierName: "AIR",
+    supplierExternalId: "37312",
+    name: "Teclado",
+    costPrice: 22,
+    sourceCostPrice: 22,
+    sourceCurrency: "USD",
+    stockAvailable: 3,
+    active: true,
+    ...cambios,
+  });
+  const deAir = { stockPorDeposito: { ros: 3, lug: 0, cba: 9, mza: 0 }, impuestoInterno: 2, impuestoInternoAlicuota: 10 };
+  const filaEscrita = () => escrituras.filter((e) => e.tabla === "product_suppliers" && e.operacion === "upsert").map((e) => e.valores);
+
+  beforeEach(() => {
+    escrituras.length = 0;
+    base.suppliers = [{ id: "mayorista", name: "AIR" }];
+    base.products = [{ ...producto }];
+    base.product_suppliers = [{ ...oferta }];
+    base.product_stock_summary = [{ product_id: 7, net_available: 3 }];
+  });
+
+  it("escribe el stock por depósito y el impuesto interno de AIR, y no le cambia nada al producto", async () => {
+    const resultado = await syncSupplierCatalogRecords([registro(deAir)], undefined, { matching: "exact", existingProductsMode: "price_only", createMissingProducts: false });
+
+    expect(resultado).toMatchObject({ updated: 1, inserted: 0, skipped: 0, errors: [] });
+    expect(filaEscrita()).toEqual([
+      expect.objectContaining({
+        product_id: 7,
+        supplier_id: "mayorista",
+        cost_price: 22,
+        source_cost_price: 22,
+        stock_available: 3,
+        lead_time_days: 2,
+        stock_por_deposito: { ros: 3, lug: 0, cba: 9, mza: 0 },
+        impuesto_interno: 2,
+        impuesto_interno_alicuota: 10,
+      }),
+    ]);
+    // Mismo costo y mismo stock: el producto de la tienda no se toca.
+    expect(escrituras.filter((e) => e.tabla === "products")).toEqual([]);
+  });
+
+  it("también las escribe al dar de alta un producto nuevo, sin llevarlas al producto", async () => {
+    base.products = [];
+    base.product_suppliers = [];
+    // Un artículo sin impuesto interno lleva cero, que no es lo mismo que no saberlo.
+    await syncSupplierCatalogRecords([registro({ ...deAir, impuestoInterno: 0, impuestoInternoAlicuota: 0 })], undefined, { matching: "exact", existingProductsMode: "price_only" });
+
+    expect(filaEscrita()).toEqual([expect.objectContaining({ product_id: 900, stock_por_deposito: deAir.stockPorDeposito, impuesto_interno: 0, impuesto_interno_alicuota: 0 })]);
+    const alta = escrituras.find((e) => e.tabla === "products" && e.operacion === "insert")!;
+    // specs sale por la vista pública de la tienda.
+    expect(JSON.stringify(alta.valores)).not.toMatch(/impuesto_interno|stock_por_deposito|impuestoInterno|stockPorDeposito/);
+  });
+
+  it("un mayorista que no las informa escribe las mismas columnas de siempre", async () => {
+    base.suppliers = [{ id: "mayorista", name: "ELIT" }];
+    await syncSupplierCatalogRecords([registro({ supplierName: "ELIT" })], undefined, { existingProductsMode: "price_only" });
+
+    expect(filaEscrita()).toHaveLength(1);
+    for (const columna of COLUMNAS_NUEVAS) expect(filaEscrita()[0]).not.toHaveProperty(columna);
+  });
+});

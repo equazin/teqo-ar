@@ -8,6 +8,7 @@ import feed from "./_tienda/feed.js";
 import legal from "./_tienda/legal.js";
 import llegadas from "./_tienda/llegadas.js";
 import medicion from "./_tienda/medicion.js";
+import mercadolibre from "./_tienda/mercadolibre.js";
 import opiniones from "./_tienda/opiniones.js";
 import orders from "./_tienda/orders.js";
 import pagina from "./_tienda/pagina.js";
@@ -31,6 +32,8 @@ import sincronizacion from "./_tienda/sincronizacion.js";
  * «Avisame cuando llegue»: /api/tienda?modulo=llegadas (la ficha del producto, el enlace del mail y la base).
  * El feed de productos para Google sale por /feed-google.xml (modulo=feed).
  * La compra que cuenta la página de la compra, reenviada a la API de Conversiones de Meta: modulo=medicion.
+ * Mercado Libre: /api/tienda?modulo=mercadolibre (el panel y la base). La vuelta de la autorización llega por
+ * /api/mercadolibre/retorno, que vercel.json reescribe a recurso=retorno.
  * Las direcciones de categoría o de producto sin página propia en el despliegue pasan por modulo=pagina, que
  * responde 200 o 404 según existan.
  */
@@ -39,7 +42,7 @@ export const config = { maxDuration: 60 };
 
 type Manejador = (req: VercelRequest, res: VercelResponse) => Promise<unknown> | unknown;
 
-const MODULOS: Record<string, Manejador> = { andreani, checkout, cuenta, envios, feed, legal, llegadas, medicion, opiniones, orders, pagina, pagos, precios, recordatorios, seguimiento, sincronizacion };
+const MODULOS: Record<string, Manejador> = { andreani, checkout, cuenta, envios, feed, legal, llegadas, medicion, mercadolibre, opiniones, orders, pagina, pagos, precios, recordatorios, seguimiento, sincronizacion };
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const modulo = typeof req.query.modulo === "string" ? req.query.modulo : "";

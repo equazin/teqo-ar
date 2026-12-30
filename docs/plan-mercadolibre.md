@@ -1,6 +1,7 @@
 # Plan: Mercado Libre en la tienda
 
-Pedido de Nico. Escrito el 30/12/2026 sobre la rama `teqo`. Estado: propuesta, nada programado en este repositorio.
+Pedido de Nico. Escrito el 30/12/2026 sobre la rama `teqo`. Estado: la etapa 1 está programada
+y todavía no se usó con la cuenta real (sección 6, "Etapa 1"); las demás son propuesta.
 
 Este plan reemplaza, para la arquitectura, al que se escribió en el otro repositorio (`teqo`, motor propio y panel
 en Next.js). De aquel plan sirven el alcance, las decisiones de Nico, lo investigado sobre la API de Mercado Libre y
@@ -119,7 +120,7 @@ y `GRANT` a `service_role`. El panel no las lee directo: pasa siempre por el mó
 | `mercadolibre_cuenta` | Una sola fila: vendedor, apodo, sitio, los dos tokens cifrados, cuándo vence el de acceso, cuándo se renovó por última vez, los permisos que devolvió Mercado Libre (`scope`), quién vinculó y cuándo, estado (`vinculada`, `caida` o `aplicacion_bloqueada`), reputación leída, modalidad de envío de la cuenta con su fecha de lectura, y el turno de renovación: "renovando hasta" y el identificador del turno (ver 3.5) |
 | `mercadolibre_intentos` | Cada pedido de vincular: valor al azar, usuario que lo pidió, vencimiento, cuándo se usó y cómo terminó (un motivo en texto fijo propio, sin datos de Mercado Libre). Hace que el `state` sirva una sola vez y que Ajustes pueda decir por qué falló |
 | `mercadolibre_ajustes` | Una sola fila: ganancia objetivo y mínima, tipo de publicación por defecto, unidades de seguridad, antigüedad máxima del dato de AIR, sucursal de retiro (`ros`), criterio fiscal, Ingresos Brutos, otros impuestos, embalaje y publicidad estimada (`publicidad_pct`) |
-| `mercadolibre_productos` | Por producto: categoría de Mercado Libre, modelo, tipo de publicación y opción de cuotas, precio de venta en Mercado Libre, y la última lectura: lo que volvió (cargo por venta con su detalle, envío a cargo del vendedor, peso facturable) y lo que se mandó (precio, modalidad, modo, peso y medidas, con o sin envío gratis, dólar), cuándo, y el error si falló |
+| `mercadolibre_productos` | Por producto: categoría de Mercado Libre, modelo, tipo de publicación y opción de cuotas, precio de venta en Mercado Libre, y la última lectura: lo que volvió (cargo por venta con su detalle, envío a cargo del vendedor, peso facturable) y lo que se mandó (la cuenta, precio, modalidad, modo, peso y medidas, con o sin envío gratis, dólar), cuándo, y el error si falló. El precio sugerido que se busca con otro precio ya elegido va aparte, con su lectura (`sugerencia`): así no pisa la de ese precio |
 
 Por qué tablas propias y no lo que ya existe:
 
@@ -169,7 +170,9 @@ Reglas:
   cargada a mano, por migración o todavía no releída), el producto queda como "Falta leer AIR": stock publicable
   cero y sin ganancia calculada.
 - Una edición a mano en Stock no cambia estas columnas ni `last_synced_at`: para Mercado Libre vale la última
-  lectura de AIR, con su fecha.
+  lectura de AIR, con su fecha. La excepción es cambiar el código del artículo: esa lectura es del anterior, así que
+  las tres columnas vuelven a nulo y el producto queda como "Falta leer AIR" hasta la próxima. `last_synced_at` no se
+  toca: de ahí salen las 48 horas de espera de la tienda antes de dejar sin stock lo que un mayorista no informa.
 - `specs.air_stock_otros_depositos` (`src/lib/api/airSync.ts:217`, `:246`) no se usa: lo escribe solo la importación
   del panel y vive en `specs`.
 
@@ -265,12 +268,15 @@ vale el último. No hace falta un cron cada 6 horas:
 - **Se renueva al usar.** Antes de cada llamada, si al token le quedan menos de 10 minutos, el servidor lo renueva
   y sigue. Si Mercado Libre contesta 401, renueva una sola vez en ese pedido y repite la llamada una vez; si vuelve
   401 o llega 403, no insiste. SUPUESTO: la documentación no dice qué devuelve un token vencido (sin token se
-  observó 403, y el 401 documentado es el de aplicación bloqueada). En la primera corrida real se anota.
+  observó 403, y el 401 documentado es el de aplicación bloqueada). En la primera corrida real se anota. Ese rechazo
+  no es de un producto: "Leer cargos" corta en el primero, no les escribe un error a los productos y dice que hay que
+  revisar los permisos de la aplicación.
 - **Con turno en la base.** Dos pedidos a la vez no pueden gastar el mismo token de renovación. Como acá cada
   llamada a la base es una transacción aparte, se usa un reclamo: una función marca "renovando hasta" por 30
   segundos solo si nadie lo tiene y devuelve un identificador de turno; la que guarda el par nuevo y libera exige
   ese identificador. Dentro del turno la renovación es un solo intento, con 10 segundos de espera y sin reintentos:
-  termina antes de que el turno venza. Quien no consigue el turno espera y relee.
+  termina antes de que el turno venza. Quien no consigue el turno espera y relee. No se empieza una renovación si al
+  pedido le quedan menos de 13 segundos: tiene que entrar la espera y también el guardado.
 - **Qué significa cada error de la renovación.**
   - `invalid_grant`: antes de marcar nada se relee la fila. Si el token de renovación guardado ya no es el que se
     mandó, otro pedido renovó: se usa el nuevo. Si es el mismo, la cuenta pasa a `caida` con una actualización
@@ -282,7 +288,8 @@ vale el último. No hace falta un cron cada 6 horas:
   aplicación.
 - **Una tarea diaria** (`recurso=mantener`) programada desde la base con `pg_cron` y clave de un solo uso, como
   recordatorios, y no con un cron de Vercel: no se pudo comprobar cuántos admite Hobby. Lee `/users/me` y la
-  modalidad de envío de la cuenta, y guarda las dos cosas en `mercadolibre_cuenta`. En `tienda_tareas` deja solo
+  modalidad de envío de la cuenta, y guarda las dos cosas en `mercadolibre_cuenta`. Una respuesta incompleta no pisa
+  lo guardado; una completa sin ninguna modalidad activa la borra. En `tienda_tareas` deja solo
   cuándo corrió y si salió bien o con qué código de error propio: LEÍDO, esa tabla la lee todo el equipo y no solo
   el administrador (`153_estado_de_tareas.sql:18-25`), así que nunca lleva un mensaje crudo de Mercado Libre.
   Mantiene viva la conexión: Mercado Libre la da de baja tras 4 meses sin llamadas y el token de renovación vence
@@ -391,7 +398,8 @@ y `apps/motor/src/__tests__/mercadolibre-ganancia.test.ts` (42 casos) pasan a `a
 El precio sugerido hace una cotización de partida y hasta 3 más (el cargo y el envío cambian con el precio): hasta
 4 precios y 8 llamadas por producto, 12 si se suma la tercera. Ese es el tope por producto. El costo salta en el
 monto del envío gratis obligatorio y con el costo fijo, así que la búsqueda se queda con el menor precio cotizado
-que cumple y, si ninguno cumple, lo dice.
+que cumple y, si ninguno cumple, lo dice. Con el precio encontrado se guardan sus cargos, y si todavía cumple se decide
+con el dólar y los ajustes del día en que se mira: uno que dejó de llegar no se ofrece.
 
 Lo que le falta a un producto se lista aparte: código de barras, fotos, peso, medidas de su categoría, marca,
 modelo y categoría de Mercado Libre. LEÍDO: el código de barras se lee de `specs.ean` y se valida con `gtinValido`
@@ -449,6 +457,11 @@ Una por commit de fase o PR, en orden, en la rama `teqo`.
 
 ### Etapa 1. Conexión y ganancia, en solo lectura
 
+**Estado al 30/12/2026: programada, sin publicar y sin probar con la cuenta real.** Las pruebas usan una base y un
+Mercado Libre simulados. Falta aplicar la migración 183 antes de publicar el código, registrar la dirección de retorno
+en la aplicación de Mercado Libre, cargar las tres variables en Vercel, vincular la cuenta y comparar los cargos leídos
+con el simulador de Mercado Libre. Siguen abiertas las decisiones [A CONFIRMAR] de la cuenta de ganancia.
+
 Vincula la cuenta, lee los costos de vender y muestra la ganancia de cada producto de AIR. No publica ni cambia
 nada en Mercado Libre. De la publicidad y las promociones entra una sola cosa: el porcentaje de publicidad de los
 ajustes, que la cuenta resta (sección 4). No se lee ni se llama nada de publicidad ni de promociones.
@@ -486,7 +499,7 @@ ajustes, que la cuenta resta (sección 4). No se lee ni se llama nada de publici
 | `cuenta` | GET | Administrador | Estado de la conexión, apodo, reputación, modalidad de envío, dirección de retorno y resultado del último intento. Nunca los tokens |
 | `vincular` | POST | Administrador | Crea el intento y devuelve la dirección de Mercado Libre. 409 si el panel está abierto en otro dominio |
 | `retorno` | GET | Público, con `state` | Canjea el código, guarda la cuenta y redirige a `/admin` |
-| `desvincular` | POST | Administrador | Revoca el permiso en Mercado Libre y borra los tokens |
+| `desvincular` | POST | Administrador | Revoca el permiso en Mercado Libre y borra los tokens de esa vinculación, no los de una hecha en el medio |
 | `ajustes` | GET, PATCH | Administrador | Lee y guarda los ajustes, validados con zod |
 | `productos` | GET | Administrador | Productos de AIR (decisión 8) con costo, stock publicable y fecha del dato de AIR, cargos leídos, ganancia y faltantes |
 | `producto` | PATCH | Administrador | Guarda categoría, modelo, tipo de publicación, opción de cuotas y precio de un producto |

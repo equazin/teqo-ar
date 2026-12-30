@@ -11,10 +11,13 @@ import {
   imagenesDeMetadatos,
   monedaDeAir,
   numeroDeAir,
+  DEPOSITOS_DE_AIR,
   stockDeAir,
+  stockPorDepositoDeAir,
   type ArticuloDeAir,
   type FilaDeAir,
 } from "../../api/_shared/airReglas";
+import { SUCURSALES_DE_AIR } from "../../api/_shared/mercadolibreReglas";
 
 // El artículo de ejemplo de la documentación de AIR (api.air-intra.com/docs).
 const estabilizador: ArticuloDeAir = {
@@ -88,6 +91,18 @@ describe("AIR: depósitos", () => {
     expect(stockDeAir(raro, ["ros", "lug"]).disponible).toBe(2);
   });
 
+  it("guarda aparte lo disponible en cada depósito, cuente o no para la tienda", () => {
+    expect(stockPorDepositoDeAir(estabilizador)).toEqual({ ros: 63, lug: 39, cba: 76, mza: 8 });
+    // Siempre las cuatro claves, con enteros desde cero: "General" (air) no es un depósito.
+    expect(stockPorDepositoDeAir({ ros: { disponible: "2.9" }, lug: { disponible: -4 }, cba: null, air: { disponible: 100 } })).toEqual({ ros: 2, lug: 0, cba: 0, mza: 0 });
+    expect(stockPorDepositoDeAir({})).toEqual({ ros: 0, lug: 0, cba: 0, mza: 0 });
+  });
+
+  it("usa las mismas claves de depósito que Mercado Libre", () => {
+    expect(DEPOSITOS_DE_AIR.map((d) => d.clave)).toEqual([...SUCURSALES_DE_AIR]);
+    expect(Object.keys(stockPorDepositoDeAir(estabilizador)).sort()).toEqual([...SUCURSALES_DE_AIR].sort());
+  });
+
   it("suma lo que está por entrar a cualquier depósito", () => {
     expect(entranteDeAir(estabilizador)).toBe(4);
   });
@@ -123,6 +138,9 @@ describe("AIR: costo de un artículo", () => {
         source_exchange_rate: 1480,
         stock_available: 63,
         stock_entrante: 0,
+        stock_por_deposito: { ros: 63, lug: 39, cba: 76, mza: 8 },
+        impuesto_interno: 0,
+        impuesto_interno_alicuota: 0,
         active: true,
         lead_time_days: 0,
       },
@@ -145,6 +163,37 @@ describe("AIR: costo de un artículo", () => {
     const conAlicuota = { ...estabilizador, precio: 200, impuesto_interno: { alicuota: 19 } };
     const leido = camposDeAir(conAlicuota, { cotizacion: null, depositos: ["ros"] });
     expect(leido.ok && leido.campos.cost_price).toBe(238);
+  });
+
+  it("deja aparte el impuesto interno que sumó al costo, en la moneda del precio", () => {
+    const opciones = { cotizacion: 1480, depositos: ["ros"] as const };
+    const de = (cambios: Partial<ArticuloDeAir>) => {
+      const leido = camposDeAir({ ...estabilizador, ...cambios }, opciones);
+      if (!leido.ok) throw new Error("no se pudo leer");
+      return leido.campos;
+    };
+    // El importe que informa AIR manda sobre la alícuota.
+    expect(de({ precio: 100, impuesto_interno: { alicuota: "10.5000", base_imponible: 100, impuesto_determinado: "10,51" } })).toMatchObject({ source_cost_price: 110.51, impuesto_interno: 10.51, impuesto_interno_alicuota: 10.5 });
+    // Sin importe, el que sale de la alícuota.
+    expect(de({ precio: 200, impuesto_interno: { alicuota: 19 } })).toMatchObject({ source_cost_price: 238, impuesto_interno: 38, impuesto_interno_alicuota: 19 });
+    // En pesos queda en pesos: no se pasa por la cotización, que solo toca cost_price.
+    expect(de({ precio: 148000, moneda: "PES", impuesto_interno: { alicuota: 10, impuesto_determinado: 14800 } })).toMatchObject({ cost_price: 110, source_cost_price: 162800, source_currency: "ARS", impuesto_interno: 14800, impuesto_interno_alicuota: 10 });
+    // Sin impuesto interno va cero y no nulo: nulo quiere decir que falta leer.
+    expect(de({ impuesto_interno: null })).toMatchObject({ source_cost_price: 21.53, impuesto_interno: 0, impuesto_interno_alicuota: 0 });
+  });
+
+  it("un impuesto interno que la base rechazaría no frena la tanda ni cambia el costo", () => {
+    const de = (impuesto_interno: ArticuloDeAir["impuesto_interno"]) => camposDeAir({ ...estabilizador, precio: 100, impuesto_interno }, { cotizacion: null, depositos: ["ros"] });
+    expect(de({ alicuota: -5, impuesto_determinado: -5 })).toMatchObject({ campos: { cost_price: 100, impuesto_interno: 0, impuesto_interno_alicuota: 0 } });
+    expect(de({ alicuota: 10, base_imponible: -50 })).toMatchObject({ campos: { cost_price: 95, impuesto_interno: 0, impuesto_interno_alicuota: 10 } });
+    expect(de({ alicuota: 105000, impuesto_determinado: 10.5 })).toMatchObject({ campos: { cost_price: 110.5, impuesto_interno: 10.5, impuesto_interno_alicuota: 9999.99 } });
+  });
+
+  it("los depósitos elegidos cambian el stock de la tienda, no el de cada depósito", () => {
+    const con = (depositos: Array<"ros" | "lug" | "cba" | "mza">) => camposDeAir(estabilizador, { cotizacion: null, depositos });
+    const cadaUno = { ros: 63, lug: 39, cba: 76, mza: 8 };
+    expect(con(["ros"])).toMatchObject({ campos: { stock_available: 63, stock_por_deposito: cadaUno } });
+    expect(con(["lug", "mza"])).toMatchObject({ campos: { stock_available: 47, stock_por_deposito: cadaUno } });
   });
 
   it("pasa a dólares un precio en pesos con la cotización de AIR", () => {
@@ -220,12 +269,12 @@ describe("AIR: qué se escribe después de una lectura", () => {
     );
     expect(cambios.noEncontrados).toBe(3);
     expect(cambios.sinStock).toEqual([
-      { id: "fila-201", product_id: 201, supplier_id: "air", last_synced_at: ahora.toISOString(), updated_at: ahora.toISOString(), stock_available: 0, stock_entrante: 0 },
+      { id: "fila-201", product_id: 201, supplier_id: "air", last_synced_at: ahora.toISOString(), updated_at: ahora.toISOString(), stock_available: 0, stock_entrante: 0, stock_por_deposito: { ros: 0, lug: 0, cba: 0, mza: 0 } },
       expect.objectContaining({ id: "fila-202", stock_available: 0 }),
       expect.objectContaining({ id: "fila-203", stock_available: 0 }),
     ]);
-    // Ninguna fila de sinStock lleva costo: un upsert con cost_price lo pisaría.
-    expect(cambios.sinStock.every((f) => !("cost_price" in f))).toBe(true);
+    // Ninguna fila de sinStock lleva costo ni impuesto interno: el upsert los pisaría.
+    expect(cambios.sinStock.every((f) => !("cost_price" in f) && !("impuesto_interno" in f) && !("impuesto_interno_alicuota" in f))).toBe(true);
     // El 203 ya estaba sin stock: su producto no cambia.
     expect(cambios.cambiados.sort()).toEqual([201, 202]);
   });
@@ -256,7 +305,7 @@ describe("AIR: qué se escribe después de una lectura", () => {
     // 501 y 504 siguen como estaban; 502 venció; 503 no tenía stock que cuidar.
     expect(cambios.sinNoticias).toBe(3);
     expect(cambios.vencidos).toBe(1);
-    expect(cambios.sinStock).toEqual([expect.objectContaining({ id: "fila-502", stock_available: 0 })]);
+    expect(cambios.sinStock).toEqual([expect.objectContaining({ id: "fila-502", stock_available: 0, stock_por_deposito: { ros: 0, lug: 0, cba: 0, mza: 0 } })]);
     expect(cambios.cambiados).toEqual([502]);
     expect(cambios.noEncontrados).toBe(0);
   });
@@ -266,6 +315,27 @@ describe("AIR: qué se escribe después de una lectura", () => {
     const cambios = cambiosDeAir([fila({ external_id: "601", stock_entrante: 0 })], lectura([enCamino], ["601"]), opciones);
     expect(cambios.encontradas).toEqual([expect.objectContaining({ id: "fila-601", stock_available: 5, stock_entrante: 8 })]);
     // El costo y el stock son los mismos: los entrantes se pasan al producto aparte, para todos.
+    expect(cambios.cambiados).toEqual([]);
+  });
+
+  it("guarda el stock por depósito y el impuesto interno, sin tomarlos como un cambio del producto", () => {
+    const articulo: ArticuloDeAir = {
+      codigo: "651",
+      precio: 9,
+      moneda: "DOL",
+      impuesto_interno: { alicuota: 11.11, impuesto_determinado: 1 },
+      ros: { disponible: 5 },
+      lug: { disponible: 40 },
+    };
+    const sinInterno = dolares("652", 10, 5);
+    const cambios = cambiosDeAir([fila({ external_id: "651" }), fila({ external_id: "652" })], lectura([articulo, sinInterno], ["651", "652"]), opciones);
+    expect(cambios.encontradas).toEqual([
+      expect.objectContaining({ cost_price: 10, stock_available: 5, stock_por_deposito: { ros: 5, lug: 40, cba: 0, mza: 0 }, impuesto_interno: 1, impuesto_interno_alicuota: 11.11 }),
+      expect.objectContaining({ cost_price: 10, stock_available: 5, stock_por_deposito: { ros: 5, lug: 0, cba: 0, mza: 0 }, impuesto_interno: 0, impuesto_interno_alicuota: 0 }),
+    ]);
+    // Todas las filas de la tanda llevan las mismas columnas: la que faltara en una quedaría en nulo.
+    expect(Object.keys(cambios.encontradas[0])).toEqual(Object.keys(cambios.encontradas[1]));
+    // El costo y el stock son los de antes: no hay nada que pasarle a la tienda.
     expect(cambios.cambiados).toEqual([]);
   });
 

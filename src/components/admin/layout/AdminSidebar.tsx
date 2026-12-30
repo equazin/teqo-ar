@@ -1,4 +1,4 @@
-import { ChevronRight, LayoutDashboard, Package, ClipboardList, Users, DollarSign, Settings2, Megaphone, Layers, FileText, Activity, Cpu } from "lucide-react";
+import { ChevronRight, LayoutDashboard, Package, ClipboardList, Users, DollarSign, Settings2, Megaphone, Layers, FileText, Activity, Cpu, Store } from "lucide-react";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { NAV_MODULES, type Tab, type ModuleId, type NavItem } from "./adminNavConfig";
 
@@ -26,6 +26,7 @@ const WORKSPACE_ITEMS: Array<{
 }> = [
   { id: "dashboard", label: "Tablero", module: "top", tab: "dashboard", icon: LayoutDashboard },
   { id: "sales", label: "Ventas", module: "pedidos", tab: "quotes_admin", icon: ClipboardList },
+  { id: "mercadolibre", label: "Mercado Libre", module: "mercadolibre", tab: "ml_publicaciones", icon: Store },
   { id: "clients", label: "Clientes", module: "clientes", tab: "clients", icon: Users },
   { id: "products", label: "Catalogo", module: "catalogo", tab: "products", icon: Package },
   { id: "armador",  label: "Armá tu PC", module: "armador",  tab: "pc_armadas",        icon: Cpu },
