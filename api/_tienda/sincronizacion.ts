@@ -18,7 +18,7 @@ import { cotizacionDeAir, ErrorDeAir, hayCredencialesDeAir, metadatosDeAir, stoc
 import { descargarFoto } from "../_shared/descargaDeFotos.js";
 import { huellaDelCatalogo, pedirDespliegueDespues } from "../_shared/despliegue.js";
 import { consultarDolarBna, type TipoDeDolar } from "../_shared/dolarBna.js";
-import { alNoEncontrarEnElit } from "../_shared/elitReglas.js";
+import { alNoEncontrarEnElit, filasPorCodigoDeElit } from "../_shared/elitReglas.js";
 import { camposDeElit, hayCredencialesDeElit, productoPorId, productosCambiadosDesde, type ProductoElit } from "../_shared/elitServidor.js";
 import { fail, methodNotAllowed, ok } from "../_shared/http.js";
 import { camposDeNewBytes, catalogoDeNewBytes, descripcionDeNewBytes, descripcionesDeNewBytes, hayCredencialesDeNewBytes, textoDeDescripcion } from "../_shared/newBytesServidor.js";
@@ -402,17 +402,8 @@ async function sincronizarElit(anterior: Corrida | null, hasta: number): Promise
   if (!hayCredencialesDeElit()) return { resultado: elitVacia("sin_credenciales", "Faltan ELIT_API_USER_ID y ELIT_API_TOKEN en Vercel."), completa: false };
   try {
     const supabase = getSupabaseAdmin();
-    const { data: proveedor, error: errorProveedor } = await supabase.from("suppliers").select("id").ilike("name", "ELIT").maybeSingle();
-    if (errorProveedor) throw new Error(errorProveedor.message);
-    if (!proveedor) return { resultado: elitVacia("ok"), completa: true };
-
-    const { data, error } = await supabase
-      .from("product_suppliers")
-      .select("id, product_id, supplier_id, external_id, cost_price, stock_available, active, last_synced_at")
-      .eq("supplier_id", (proveedor as { id: string }).id);
-    if (error) throw new Error(error.message);
-    const filas = (data ?? []) as FilaDeProveedor[];
-    const porExterno = new Map(filas.filter((f) => f.external_id).map((f) => [String(f.external_id), f]));
+    const filas = await filasDelProveedor("elit");
+    const porExterno = filasPorCodigoDeElit(filas);
     if (porExterno.size === 0) return { resultado: elitVacia("ok"), completa: true };
 
     // 1. Lo que ELIT cambió desde la última corrida completa.
@@ -450,13 +441,14 @@ async function sincronizarElit(anterior: Corrida | null, hasta: number): Promise
     // 3. Guardar las filas revisadas y pasar costo y stock a los productos que cambiaron.
     const ahora = new Date().toISOString();
     const cambiados = new Set<number>();
-    const nuevas = [...vistos].map(([externo, producto]) => {
-      const fila = porExterno.get(externo)!;
+    const nuevas = [...vistos].flatMap(([externo, producto]) => {
       const campos = camposDeElit(producto);
-      if (Number(fila.cost_price ?? 0) !== campos.cost_price || (fila.stock_available ?? 0) !== campos.stock_available || fila.active !== campos.active) {
-        cambiados.add(fila.product_id);
-      }
-      return { id: fila.id, product_id: fila.product_id, supplier_id: fila.supplier_id, ...campos, last_synced_at: ahora, updated_at: ahora };
+      return (porExterno.get(externo) ?? []).map((fila) => {
+        if (Number(fila.cost_price ?? 0) !== campos.cost_price || (fila.stock_available ?? 0) !== campos.stock_available || fila.active !== campos.active) {
+          cambiados.add(fila.product_id);
+        }
+        return { id: fila.id, product_id: fila.product_id, supplier_id: fila.supplier_id, ...campos, last_synced_at: ahora, updated_at: ahora };
+      });
     });
     // El que ELIT ya no encuentra por su id queda sin stock y conserva el costo (alNoEncontrarEnElit), como en
     // New Bytes y AIR. Solo si ELIT devolvió algún producto en esta corrida: si contesta vacío a todo, la falla
@@ -488,7 +480,7 @@ async function sincronizarElit(anterior: Corrida | null, hasta: number): Promise
     return {
       resultado: {
         estado: cambios.completo && repasoCompleto ? "ok" : "parcial",
-        vinculados: porExterno.size,
+        vinculados: [...porExterno.values()].reduce((total, mismas) => total + mismas.length, 0),
         revisados: nuevas.length,
         productos_cambiados: cambiados.size,
         no_encontrados: noEncontradas.length,
