@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { alNoEncontrarEnElit, costoDeElit, HORAS_SIN_NOTICIAS_DE_ELIT, impuestoInternoDeElit } from "../../api/_shared/elitReglas";
+import {
+  alNoEncontrarEnElit,
+  costoDeElit,
+  filasPorCodigoDeElit,
+  HORAS_SIN_NOTICIAS_DE_ELIT,
+  impuestoInternoDeElit,
+} from "../../api/_shared/elitReglas";
 import { camposDeElit } from "../../api/_shared/elitServidor";
 
 // Los números de estas pruebas son inventados: no son precios ni costos de ningún producto real.
@@ -77,5 +83,19 @@ describe("un producto que ELIT ya no encuentra", () => {
   it("si ya estaba sin stock solo se anota la revisión, aunque sea reciente", () => {
     expect(alNoEncontrarEnElit({ stock_available: 0, last_synced_at: hace(21) }, ahora)).toBe("sin_stock");
     expect(alNoEncontrarEnElit({ stock_available: null, last_synced_at: hace(1) }, ahora)).toBe("sin_stock");
+  });
+});
+
+describe("productos vinculados al mismo código de ELIT", () => {
+  it("quedan juntos, sin que uno tape al otro", () => {
+    const grupos = filasPorCodigoDeElit([
+      { product_id: 1, external_id: "500" },
+      { product_id: 2, external_id: "501" },
+      { product_id: 3, external_id: "500" },
+      { product_id: 4, external_id: null },
+    ]);
+    expect(grupos.size).toBe(2);
+    expect(grupos.get("500")?.map((f) => f.product_id)).toEqual([1, 3]);
+    expect(grupos.get("501")?.map((f) => f.product_id)).toEqual([2]);
   });
 });

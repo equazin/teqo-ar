@@ -47,3 +47,20 @@ export function alNoEncontrarEnElit(
   if (!Number.isFinite(confirmada)) return "sin_stock";
   return ahora.getTime() - confirmada > HORAS_SIN_NOTICIAS_DE_ELIT * 60 * 60_000 ? "sin_stock" : "esperar";
 }
+
+/**
+ * Las filas vinculadas, agrupadas por su código de ELIT. Dos productos de la tienda pueden estar vinculados al mismo
+ * producto de ELIT (repetidos, o cargados dos veces): cada lectura se aplica a todas las filas de ese código. Con
+ * una sola fila por código, la otra quedaría para siempre con el costo y el stock de la última vez.
+ */
+export function filasPorCodigoDeElit<T extends { external_id: string | null }>(filas: readonly T[]): Map<string, T[]> {
+  const porCodigo = new Map<string, T[]>();
+  for (const fila of filas) {
+    if (!fila.external_id) continue;
+    const codigo = String(fila.external_id);
+    const mismas = porCodigo.get(codigo);
+    if (mismas) mismas.push(fila);
+    else porCodigo.set(codigo, [fila]);
+  }
+  return porCodigo;
+}
