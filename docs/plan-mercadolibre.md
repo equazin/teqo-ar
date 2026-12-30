@@ -7,6 +7,9 @@ en Next.js). De aquel plan sirven el alcance, las decisiones de Nico, lo investi
 el orden de las etapas. No sirve su arquitectura: esta tienda es Vite + React, Supabase y funciones de Vercel
 (`README.md:92`), y Railway no participa.
 
+Agregado de Nico del 30/12/2026: la publicidad dentro de Mercado Libre (Product Ads) y las promociones entran en el
+alcance. En la etapa 1 es un renglón más de la cuenta de ganancia (sección 4); el resto es la etapa 6.
+
 Cómo leerlo. **LEÍDO** es lo que está en el código o las migraciones de este repositorio, con archivo y línea.
 **SUPUESTO** es lo que se deduce y falta comprobar. **[A CONFIRMAR]** es una decisión que todavía no tomó nadie.
 Lo que se dice de la API de Mercado Libre sale de su documentación: no se probó ninguna llamada con la cuenta real.
@@ -22,17 +25,23 @@ Las rutas son relativas a la raíz del repositorio; las migraciones se citan por
 - Una sección del panel dedicada, con cada producto y la ganancia que deja después de los costos de publicar y vender.
 - Manejar todo desde el panel de Teqo, sin entrar a Mercado Libre.
 - Ganancia objetivo 20 %. Despacho en el día si la venta entra antes de las 14.
+- Publicidad dentro de Mercado Libre (Product Ads) y promociones: lo que se gasta en publicidad cuenta como un costo
+  más de cada producto, y el panel muestra el gasto y las promociones de cada publicación y deja manejarlas sin
+  que la ganancia baje de la mínima sin aviso (pedido el 30/12/2026; sección 4 y etapa 6).
 
 **Queda afuera**
 
 - Productos de otros mayoristas (ELIT, New Bytes, INVID) y productos propios.
 - Depósito de Mercado Libre (Full), Flex y cualquier logística que no sea despachar por correo.
-- Publicidad dentro de Mercado Libre (Product Ads) y promociones pagas.
+- De la publicidad y las promociones, lo que no aplica a esta cuenta: Brand Ads y Display (son para marcas, tiendas
+  oficiales y compra de espacios), los cupones del vendedor (Mercado Libre los ofrece solo en Brasil) y la
+  liquidación de stock de Full.
 - Cambiar los precios de la tienda: el precio de Mercado Libre es aparte y no toca `precio_final_ars`.
 - Presentar algo ante ARCA: la tienda no factura sola hoy y este plan no lo agrega.
 - Lo que la API no deja hacer y se sigue haciendo en Mercado Libre: el horario de corte (la API solo lo lee, y no
-  está comprobado que la cuenta deje elegirlo; decisión 12), la modalidad de envío y los datos de la cuenta, y lo
-  que pida la revisión de la aplicación.
+  está comprobado que la cuenta deje elegirlo; decisión 12), la modalidad de envío y los datos de la cuenta,
+  activar Publicidad en la cuenta, y lo que pida la revisión de la aplicación. Crear o pausar campañas de
+  publicidad está sin confirmar: la guía que lo explica pide contraseña (etapa 6).
 
 ## 2. Decisiones
 
@@ -45,8 +54,9 @@ Las rutas son relativas a la raíz del repositorio; las migraciones se citan por
 | Ganancia objetivo | 20 % |
 | Despacho | En el día si la venta entra antes de las 14. Es la forma de trabajo; qué corte aplica Mercado Libre es la decisión 12 |
 | Cuenta | Una cuenta de Mercado Libre nueva, a nombre de Nico con el mail de Teqo, la misma con la que la tienda cobra por Mercado Pago |
-| Aplicación | Ya pidió la validación, con Authorization Code y Refresh Token, sin PKCE, unidad de negocio Mercado Libre, y lectura y escritura en Usuarios, Comunicaciones, Publicación, Facturación y Venta y envíos |
+| Aplicación | Ya pidió la validación, con Authorization Code y Refresh Token, sin PKCE, unidad de negocio Mercado Libre, y lectura y escritura en Usuarios, Comunicaciones, Publicación, Facturación y Venta y envíos. Publicidad y Promociones, cupones y descuentos quedaron en "Sin acceso" (decisión 17) |
 | Dónde se maneja | Todo desde el panel de Teqo |
+| Publicidad y promociones | Entran en el alcance (30/12/2026). En la etapa 1, un porcentaje de publicidad cargado a mano que la cuenta resta como un costo más; lo demás, en la etapa 6 |
 
 **Abiertas**
 
@@ -68,6 +78,10 @@ Las rutas son relativas a la raíz del repositorio; las migraciones se citan por
 | 14 | Tokens de Mercado Libre cifrados en la base | Es una excepción a "secretos solo en variables de entorno" y hay que escribirla en `CLAUDE.md` (ver 3.3) | Andrés, antes de la etapa 1 |
 | 15 | Envío gratis por debajo del monto en que es obligatorio | Arranca ofreciéndolo siempre: la cuenta toma el envío a cargo del vendedor a cualquier precio. [A CONFIRMAR] | Nico |
 | 16 | Quién ve el módulo | Solo administrador. LEÍDO: el panel entero rechaza a quien no lo es (`src/App.tsx:72-79`). El plan del otro repositorio dejaba ver ventas, etiquetas, preguntas y mensajes a un operador, sin cargos ni ganancia: acá eso queda afuera. [A CONFIRMAR] | Nico |
+| 17 | Permisos de Publicidad y de Promociones, cupones y descuentos en la aplicación | Pasarlos ahora de "Sin acceso" a lectura y escritura, antes de vincular, para autorizar una sola vez: sin ellos la etapa 6 recibe 403. La documentación dice que los permisos se habilitan en la configuración de la aplicación y que todos los elegidos se le muestran a quien autoriza; no dice si cambiarlos en una aplicación en revisión o ya aprobada dispara otra revisión, ni si la cuenta que ya autorizó tiene que autorizar de nuevo: [A CONFIRMAR] al hacerlo. Si la revisión se reinicia, la etapa 1 espera esos días; la alternativa es cambiarlos después de la aprobación y, SUPUESTO, vincular otra vez | Nico, con Andrés, antes de vincular |
+| 18 | Publicidad estimada | `publicidad_pct`: el porcentaje del precio de venta que se piensa gastar en Product Ads. Arranca en 0 y se carga a mano. Valor [A CONFIRMAR]. Si con el criterio "sin IVA" se le quita el 21 % como al cargo, [A CONFIRMAR CON EL CONTADOR] (ver 4) | Nico y contador |
+| 19 | Cómo se mide un presupuesto de publicidad contra la ganancia mínima | La publicidad se cobra por clic, no por venta. Propuesta: la cuenta usa el peor caso, que es el objetivo de la campaña (el gasto que acepta por cada peso vendido), y el panel compara después con el gasto real. [A CONFIRMAR] (etapa 6) | Nico, antes de la etapa 6 |
+| 20 | Promociones que Mercado Libre activa sola | La documentación dice que hay campañas con participación automática (la única que nombra es la de precios competitivos que paga entera Mercado Libre) y una lista de exclusión para quedar afuera. El precio que ve el comprador cambiaría sin que el panel lo pida. Propuesta: arrancar con la cuenta excluida y sumarse a mano desde el panel. [A CONFIRMAR] (etapa 6) | Nico, antes de la primera publicación (etapa 2) |
 
 ## 3. Cómo encaja en esta arquitectura
 
@@ -104,7 +118,7 @@ y `GRANT` a `service_role`. El panel no las lee directo: pasa siempre por el mó
 | --- | --- |
 | `mercadolibre_cuenta` | Una sola fila: vendedor, apodo, sitio, los dos tokens cifrados, cuándo vence el de acceso, cuándo se renovó por última vez, los permisos que devolvió Mercado Libre (`scope`), quién vinculó y cuándo, estado (`vinculada`, `caida` o `aplicacion_bloqueada`), reputación leída, modalidad de envío de la cuenta con su fecha de lectura, y el turno de renovación: "renovando hasta" y el identificador del turno (ver 3.5) |
 | `mercadolibre_intentos` | Cada pedido de vincular: valor al azar, usuario que lo pidió, vencimiento, cuándo se usó y cómo terminó (un motivo en texto fijo propio, sin datos de Mercado Libre). Hace que el `state` sirva una sola vez y que Ajustes pueda decir por qué falló |
-| `mercadolibre_ajustes` | Una sola fila: ganancia objetivo y mínima, tipo de publicación por defecto, unidades de seguridad, antigüedad máxima del dato de AIR, sucursal de retiro (`ros`), criterio fiscal, Ingresos Brutos, otros impuestos y embalaje |
+| `mercadolibre_ajustes` | Una sola fila: ganancia objetivo y mínima, tipo de publicación por defecto, unidades de seguridad, antigüedad máxima del dato de AIR, sucursal de retiro (`ros`), criterio fiscal, Ingresos Brutos, otros impuestos, embalaje y publicidad estimada (`publicidad_pct`) |
 | `mercadolibre_productos` | Por producto: categoría de Mercado Libre, modelo, tipo de publicación y opción de cuotas, precio de venta en Mercado Libre, y la última lectura: lo que volvió (cargo por venta con su detalle, envío a cargo del vendedor, peso facturable) y lo que se mandó (precio, modalidad, modo, peso y medidas, con o sin envío gratis, dólar), cuándo, y el error si falló |
 
 Por qué tablas propias y no lo que ya existe:
@@ -303,7 +317,8 @@ Cómo se cumple "costo y margen nunca salen por la API pública":
 La cuenta, por unidad y con el precio de venta en Mercado Libre:
 
 ```
-ganancia = ingreso − cargo por venta − envío a cargo del vendedor − impuestos estimados − costo de AIR − embalaje
+ganancia = ingreso − cargo por venta − envío a cargo del vendedor − impuestos estimados − publicidad
+           − costo de AIR − embalaje
 ```
 
 El porcentaje es la ganancia sobre el ingreso. Con el criterio "con IVA", el ingreso es el precio de venta y todo
@@ -312,6 +327,14 @@ embalaje se les quita un 21 % fijo, [A CONFIRMAR CON EL CONTADOR]: la documentac
 impuestos estimados se calculan sobre el precio con IVA en los dos criterios. Así está en la función del otro
 repositorio (`apps/motor/src/dominios/mercadolibre/ganancia.ts:18-22`, `:121`, `:128-129`). Cuál criterio vale es la
 decisión 4. Los estados son cuatro: cumple, bajo el objetivo, bajo la mínima y pierde.
+
+**Publicidad** (agregado del 30/12/2026). Es un renglón propio, no va dentro de los impuestos ni del embalaje:
+`publicidad_pct` por el precio de venta. El porcentaje está en los ajustes, arranca en 0 y en la etapa 1 se carga a
+mano: es lo que Nico piensa gastar en Product Ads por cada peso vendido. Es una estimación y la pantalla lo dice.
+Mercado Libre cobra la publicidad por clic y no por venta, así que antes de vender no hay un dato que leer. Desde la
+etapa 6, "Ver cuenta" muestra al lado el gasto real del producto. La función del otro repositorio no tiene este
+término: es nuevo acá. Con el criterio "sin IVA" queda por definir si se le quita el 21 % como al cargo: la
+documentación no dice si el gasto de publicidad se informa con IVA (decisión 18).
 
 | Qué entra | De dónde sale | Estado |
 | --- | --- | --- |
@@ -328,6 +351,7 @@ decisión 4. Los estados son cuatro: cumple, bajo el objetivo, bajo la mínima y
 | Envío a cargo del vendedor y peso facturable | Mercado Libre, `/users/{id}/shipping_options/free`, con medidas en centímetros y peso en gramos enteros, precio, categoría, tipo de publicación, modo `me2`, la modalidad de la cuenta, condición nuevo, detalle del descuento y envío gratis. Un costo de envío en 0 es dato faltante, no envío sin costo | No está en el repo |
 | Cargo por venta | Mercado Libre, `/sites/MLA/listing_prices`, con precio, moneda, categoría, tipo de publicación, la campaña de cuotas si el producto eligió una, modo `me2`, la modalidad de la cuenta y el peso facturable, obligatorio en Argentina. Incluye el costo fijo | No está en el repo |
 | Ingresos Brutos, otros impuestos y embalaje | `mercadolibre_ajustes`, cargados a mano en el panel | Nuevo |
+| Publicidad | `mercadolibre_ajustes.publicidad_pct`, porcentaje del precio de venta. Arranca en 0 y se carga a mano en la etapa 1. Desde la etapa 6 se muestra al lado el gasto real que informa Mercado Libre para esa publicación; el porcentaje cargado sigue siendo el que usa la cuenta hasta que Nico lo cambie | Nuevo |
 | Ganancia objetivo y mínima | `mercadolibre_ajustes` (20 y 10 al crear) | Nuevo |
 | Categoría de Mercado Libre | `mercadolibre_productos`, con la sugerencia de Mercado Libre por el nombre | No está en el repo |
 | Modelo | `mercadolibre_productos`, confirmado por una persona. LEÍDO: el producto no tiene un campo de modelo: tiene marca (`src/models/products.ts:43-46`) y, en `specs`, el número de parte del fabricante (`src/lib/api/supplierSync.ts:938`) | Nuevo |
@@ -346,7 +370,7 @@ saber por qué cambió un cargo. Se releen con el botón "Leer cargos", no en ca
 
 **La función pura se porta del otro repositorio**: `apps/motor/src/dominios/mercadolibre/ganancia.ts` (328 líneas)
 y `apps/motor/src/__tests__/mercadolibre-ganancia.test.ts` (42 casos) pasan a `api/_shared/mercadolibreReglas.ts` y
-`src/test/mercadolibreReglas.test.ts`. No es una copia: cuatro adaptaciones, cada una con su prueba.
+`src/test/mercadolibreReglas.test.ts`. No es una copia: cinco adaptaciones, cada una con su prueba.
 
 1. Allá depende de un paquete del otro repositorio para redondear y de un tipo de centavos. Acá usa un redondeo
    propio y sigue haciendo la cuenta en centavos enteros.
@@ -361,6 +385,8 @@ y `apps/motor/src/__tests__/mercadolibre-ganancia.test.ts` (42 casos) pasan a `a
    dólar.
 4. Allá recibe peso en gramos y medidas en milímetros por producto. Acá recibe el peso del producto en kilos y las
    medidas de la categoría en centímetros, y sabe cuándo las medidas son las de la caja por defecto.
+5. Suma la publicidad: `publicidad_pct` del precio de venta, restada como un costo más y devuelta en su propio
+   campo para que la pantalla la muestre en su renglón. Con 0, la cuenta da lo mismo que sin ella.
 
 El precio sugerido hace una cotización de partida y hasta 3 más (el cargo y el envío cambian con el precio): hasta
 4 precios y 8 llamadas por producto, 12 si se suma la tercera. Ese es el tope por producto. El costo salta en el
@@ -400,6 +426,7 @@ este panel, que es claro por defecto.
 | Ventas | `ml_ventas` | 3 | Columnas por etapa como `src/components/admin/OrderKanban.tsx`; etiqueta en PDF con sesión, como `src/lib/api/envios.ts:104-107` |
 | Preguntas y mensajes | `ml_preguntas` | 4 | Lista con respuesta en la fila. Contador en la pestaña y un renglón en "Para hacer" del tablero, que es lo que se ve desde otra sección |
 | Resumen | `ml_resumen` | 3 | `Tarjeta` e `Indicador` de `src/components/admin/tablero/piezas.tsx`; un renglón en "Para hacer" (`src/components/admin/tablero/ParaHacer.tsx`) |
+| Publicidad y promociones (no está en la maqueta) | `ml_promociones` | 6 | La misma tabla con chips y fila que se abre de Publicaciones y ganancia. La confirmación de lo que baja la ganancia de la mínima usa `AlertDialog`, como `src/components/admin/SalesDashboard.tsx:646` |
 
 Reglas de las pantallas, tomadas de la maqueta:
 
@@ -411,8 +438,9 @@ Reglas de las pantallas, tomadas de la maqueta:
   pesos enteros; en "Ver cuenta" van con centavos, para que los términos sumen "Te queda".
 - Los precios no cambian solos: quedan "Desfasados" y se actualizan con un clic.
 - Se guarda con botón por fila o por tarjeta, que es como guarda este panel (la maqueta guarda al salir del campo).
-- Cada dato estimado lo dice: impuestos y embalaje son los cargados a mano; las medidas son las de la categoría;
-  cargo y envío llevan la fecha de lectura y el stock, la fecha del dato de AIR.
+- Cada dato estimado lo dice: impuestos, embalaje y publicidad son los cargados a mano; las medidas son las de la
+  categoría; cargo y envío llevan la fecha de lectura y el stock, la fecha del dato de AIR.
+- La publicidad va en su propio renglón de "Ver cuenta", separada de los impuestos y del embalaje.
 - Textos en español rioplatense con voseo, sin signos de exclamación en títulos.
 
 ## 6. Etapas
@@ -422,7 +450,8 @@ Una por commit de fase o PR, en orden, en la rama `teqo`.
 ### Etapa 1. Conexión y ganancia, en solo lectura
 
 Vincula la cuenta, lee los costos de vender y muestra la ganancia de cada producto de AIR. No publica ni cambia
-nada en Mercado Libre.
+nada en Mercado Libre. De la publicidad y las promociones entra una sola cosa: el porcentaje de publicidad de los
+ajustes, que la cuenta resta (sección 4). No se lee ni se llama nada de publicidad ni de promociones.
 
 **Archivos nuevos**
 
@@ -482,7 +511,8 @@ La dirección de retorno no lleva variable propia: sale de `VITE_SITE_URL` (3.4)
 `src/test/llegadasServidor.test.ts:63-70` y `fetch` simulado como en `src/test/airServidor.test.ts:35-70`)
 
 - Ganancia: los casos portados, con los del redondeo rehechos; el interno sin IVA; el costo en pesos; las medidas
-  por categoría y la caja por defecto; el porcentaje cortado hacia abajo.
+  por categoría y la caja por defecto; el porcentaje cortado hacia abajo; la publicidad en 0 no cambia nada y con
+  un porcentaje se resta como un costo más, en su propio campo.
 - Stock publicable: resta lo reservado y las unidades de seguridad; cero con el dato en nulo o vencido.
 - Cifrado: ida y vuelta, texto tocado, clave equivocada, clave ausente o de otro largo.
 - `state`: firmado, vencido, tocado, de otra clave, usado dos veces, de un usuario que dejó de ser administrador.
@@ -534,7 +564,9 @@ stock se manda después de cada corrida de AIR. **Riesgos:**
 
 Recibe los avisos de ventas y envíos, muestra el tablero por etapa (retirar en AIR, preparar, llevar al correo,
 despachadas), imprime etiquetas y calcula la ganancia real de cada venta con el cargo y el envío que cobró Mercado
-Libre, guardando el costo y la cotización del momento. **Riesgos:** es la etapa con más decisiones previas.
+Libre, guardando el costo, la cotización y el porcentaje de publicidad del momento (la publicidad no se cobra por
+venta: en cada venta va el estimado, y el gasto real se ve por producto en la etapa 6). **Riesgos:** es la etapa
+con más decisiones previas.
 
 - **"Pagado"** (sección 7): la decide Andrés antes de empezar.
 - **Dónde viven las ventas.** LEÍDO: `orders.origen` es texto libre (`110_checkout_de_invitado.sql:29`), pero el
@@ -570,6 +602,88 @@ el panel muestra lo que informa Mercado Libre y no presenta nada. La factura al 
 (decisión 13): hoy se sube a mano. Las diferencias de centavos por redondeo son esperables y la pantalla las tiene
 que tolerar.
 
+### Etapa 6. Publicidad y promociones
+
+Pedido de Nico del 30/12/2026. Muestra, por producto, cuánto se gasta en publicidad (Product Ads) y qué
+promociones tiene o le ofrecen, con la ganancia que queda en cada caso, y deja manejarlas desde el panel. Necesita
+los permisos de Publicidad y de Promociones, cupones y descuentos (decisión 17) y que haya publicaciones (etapa 2).
+Lo que sigue sale de las guías de Mercado Libre para desarrolladores leídas el 30/12/2026
+(`developers.mercadolibre.com.ar/es_ar/`: `permisos-funcionales`, `product-ads-para-catalogo-y-user-products-lectura`,
+`bonificaciones-para-product-ads`, `central-de-promociones`, `descuento-individual`, `campanas-del-vendedor`,
+`deals`, `campanas-co-fondeadas`, `campanas-smart`, `campana-dprecios-competitivos`, `ofertas-del-dia`,
+`ofertas-relampago`, `api-de-precios`, `gestiona-ventas` y `reportes-de-facturacion`). Nada se probó con la cuenta
+real: sin token, los dos recursos que se probaron (anunciantes y promociones de una publicación) responden 403.
+
+**Regla que no se negocia.** Ninguna promoción ni presupuesto de publicidad deja la ganancia de un producto por
+debajo de la mínima sin que el panel lo avise y pida confirmación. Vale para lo que se hace desde el panel (el
+servidor rechaza el pedido si no trae la confirmación, y anota en `activity_logs` quién confirmó y con qué
+números) y para lo que aparece sin pasar por el panel (una promoción activada en Mercado Libre o por Mercado
+Libre): eso no se puede frenar, así que se marca en la tabla y en "Para hacer".
+
+**6a. Solo lectura** (primero, y se puede entregar sola)
+
+- **Gasto y resultado de publicidad por producto.** El anunciante de la cuenta (`/advertising/advertisers`), el
+  grupo de anuncios de cada publicación (búsqueda por `item_ids`) y sus métricas por fechas: gasto (`cost`),
+  clics, impresiones, unidades e importe vendidos con publicidad y sin ella. De cada campaña, el presupuesto (un
+  promedio diario sobre el mes), el objetivo y el estado. Hasta 90 días hacia atrás; el día en curso se actualiza
+  cada 15 minutos y el dato consolidado sale una vez por día.
+- **El gasto real al lado del estimado.** En "Ver cuenta", junto al renglón de publicidad de la sección 4: el gasto
+  del período dividido por todo lo vendido del producto en ese período, con publicidad o sin ella. SUPUESTO: es una
+  cuenta propia; Mercado Libre informa el gasto contra lo vendido por publicidad (`acos`). Sin ventas en el
+  período se muestra el gasto en pesos y no un porcentaje. La cuenta de ganancia sigue usando `publicidad_pct`
+  hasta que Nico lo cambie: el panel sugiere, no pisa.
+- **Promociones vigentes, programadas y ofrecidas por publicación** (`/seller-promotions/items/{id}`): tipo,
+  estado, precio promocional y precio original, fechas, y qué parte del descuento pone Mercado Libre y qué parte
+  Teqo cuando la promoción es co-fondeada. Las invitaciones de la cuenta, con su fecha límite para aceptar.
+- **Cuánto baja la ganancia.** Para cada promoción, la cuenta de la sección 4 con el precio promocional como
+  ingreso y el cargo y el envío cotizados a ese precio (2 llamadas, como cualquier precio probado). El resultado
+  lleva los mismos cuatro estados; "bajo la mínima" y "pierde" se marcan con texto.
+- **La venta con descuento.** La ganancia real de la etapa 3 suma lo que informa la orden: el descuento aplicado y
+  la porción a cargo del vendedor (`/orders/{id}/discounts`). El cargo de publicidad del período sale del resumen
+  de facturación de la etapa 5 (cargo "Campañas de publicidad - Product Ads").
+- No suma avisos obligatorios: se lee con una tarea desde la base, como el resto. Mercado Libre tiene dos temas de
+  avisos de promociones (ofertas y candidatos) que se pueden tildar para enterarse antes; de publicidad no hay.
+
+**6b. Lo que cambia cosas** (después, con la confirmación de la regla en cada acción)
+
+- **Promociones propias:** ofrecer o quitar un descuento individual en una publicación, y crear una campaña del
+  vendedor y sumarle productos. Las dos piden reputación verde, publicación activa y producto nuevo; el descuento
+  individual va de 5 % a menos de 80 % y dura hasta 30 días.
+- **Promociones de Mercado Libre:** aceptar o dejar una invitación (campaña tradicional, co-fondeada, de precios
+  competitivos, oferta del día, oferta relámpago). El panel propone el precio dentro del rango que informa Mercado
+  Libre y no deja confirmar sin ver la ganancia.
+- **Quedar afuera de las promociones automáticas:** la lista de exclusión de la cuenta o de una publicación
+  (decisión 20). Si Nico decide arrancar excluido, esa única llamada se adelanta a la etapa 2, antes de la primera
+  publicación; [A CONFIRMAR] si también se puede hacer desde el sitio de Mercado Libre.
+- **Publicidad: crear o pausar campañas, cambiar el presupuesto y sumar o sacar publicaciones.** [A CONFIRMAR] que
+  se pueda por API. La guía pública de Product Ads trae solo consultas; la que dice "lectura y escritura" pide
+  contraseña y no se pudo leer. Hasta confirmarlo, el panel muestra la campaña y da el enlace a Mercado Libre. Si
+  se puede, el presupuesto se compara contra la mínima con la regla de la decisión 19.
+
+**Riesgos:**
+
+- **La publicidad no es un porcentaje de la venta.** Se cobra por clic: hay gasto aunque no se venda, y Mercado
+  Libre atribuye una venta a un anuncio hasta 14 días después del clic. `publicidad_pct` es un promedio esperado y
+  el gasto real por producto se mueve. Cuánto cuesta un clic, si el gasto lleva IVA o percepciones y cómo se paga
+  no está en la documentación para desarrolladores: [A CONFIRMAR] con la primera factura.
+- **El cargo por venta con descuento.** La documentación no dice sobre qué precio se cobra el cargo cuando hay una
+  promoción, ni cómo le llega a Teqo la parte que pone Mercado Libre en una promoción co-fondeada. La cuenta
+  arranca prudente: ingreso al precio promocional, cargo cotizado a ese precio, y el aporte de Mercado Libre a la
+  vista pero sin sumarlo a la ganancia. La primera venta con promoción se compara con el reporte de facturación.
+- **Cambiar un precio puede sacar una promoción.** Si el precio sube, Mercado Libre quita el descuento individual,
+  y la publicación sale de una promoción co-fondeada sin poder volver a entrar. "Actualizar" un precio desfasado
+  (etapa 2) tiene que mirar antes si la publicación está en una promoción y decirlo.
+- **Lo que no se puede deshacer.** Una oferta del día o relámpago activa no se puede quitar, solo pausar la
+  publicación; la relámpago reserva unidades, y el stock de AIR es de pocas. En una campaña del vendedor ya
+  iniciada el precio solo puede bajar. Un descuento individual no se edita: se quita y se crea de nuevo.
+- **Cuenta nueva.** Sin reputación verde no hay descuento individual ni campaña del vendedor. La publicidad hay
+  que activarla antes en la cuenta (Mi perfil › Publicidad): sin eso la API responde 404.
+- **Promociones que nadie pidió.** Mercado Libre puede activar campañas automáticas y aplicar un descuento extra
+  a su cargo sobre una promoción ya aceptada: el precio que ve el comprador no es siempre el que cargó el panel.
+- **Cómo se prueba.** Mercado Libre asigna campañas de prueba a usuarios y publicaciones de prueba por un
+  formulario, y el usuario de prueba necesita reputación verde y una venta al precio actual. Para publicidad, las
+  guías leídas no dicen cómo se prueba. Vale lo dicho en la etapa 2 sobre la cuenta única.
+
 ## 7. Riesgos y límites reales
 
 | Riesgo | Cómo se cubre |
@@ -581,14 +695,17 @@ que tolerar.
 | Avisos perdidos, o temas desactivados | La relectura desde la base es el camino principal y no el respaldo: cada pocos minutos lee la lista de avisos perdidos de Mercado Libre, que guarda 2 días, y busca las órdenes recientes. Si Mercado Libre desactiva los temas, lo de ese lapso no queda en esa lista: el panel avisa cuando deja de recibir avisos y Nico vuelve a tildar los temas en la aplicación, a mano |
 | Dónde se guardan los avisos | En una tabla propia de la etapa 3, `mercadolibre_avisos`, solo para el servidor: identificador del aviso como clave única, tema, recurso, cuándo llegó y cuándo se procesó, con índice por pendientes. LEÍDO: `avisos_recibidos` no sirve para esto. Su fila se escribe después de procesar y la clave es "id:estado", que se conoce recién al consultar al proveedor (`111_pagos.sql:59-67`, `api/_tienda/pagos.ts:555-558`, `:618-621`); el aviso de Mercado Libre trae solo el recurso, y con esa clave los avisos siguientes de la misma orden se perderían. La idempotencia de la venta se da al procesar: se consulta la orden y se guarda por su identificador, comparando el estado |
 | Avisos sin firma | El aviso nunca se cree: solo dispara una consulta a la API con el token propio. La dirección lleva una clave larga, guardada en una variable de entorno propia y comparada en tiempo constante. LEÍDO: no equivale al código de Mobbex y Openpay, que se deriva por pago (`api/_shared/cobros.ts:79-87`); esta es una sola por aplicación, fija, y queda escrita en el panel de desarrolladores. Segunda capa: las direcciones IP de origen que publica Mercado Libre; si llega un aviso de otra, el panel lo avisa, sin cortar hasta confirmar la lista. Si la clave se filtra, se cambia la variable y se edita la dirección en la aplicación. SUPUESTO: editarla no dispara otra revisión |
-| Revisión de la aplicación | Mercado Libre puede tardar o rechazarla, y mientras tanto el ingreso y los tokens fallan. La etapa 1 se programa y se prueba con respuestas simuladas; vincular espera a la aprobación |
+| Revisión de la aplicación | Mercado Libre puede tardar o rechazarla, y mientras tanto el ingreso y los tokens fallan. La etapa 1 se programa y se prueba con respuestas simuladas; vincular espera a la aprobación. Sumar los permisos de publicidad y de promociones (decisión 17) puede reiniciarla: la documentación no lo dice |
 | Nada se probó con la cuenta real | Sin token, la API responde 403 a todo. Los lectores de respuestas aceptan las formas que muestra la documentación y fallan con "respuesta inesperada" en vez de poner un cero; un costo de envío en 0 también es dato faltante. La primera corrida real puede pedir ajustes |
 | "Pagado solo por aviso firmado" frente a una venta que ya cobró Mercado Libre | LEÍDO: `CLAUDE.md` dice que un pedido se marca pagado solo por aviso firmado y verificado de Mercado Pago o por validación manual registrada; `tienda_marcar_pagado` (`111_pagos.sql:117-146`) se llama solo desde esos caminos y el panel no puede marcar "pagado" a mano (`api/_tienda/orders.ts:197`). Una venta de Mercado Libre llega cobrada y sin aviso firmado. Opciones: (a) confirmarla consultando la orden a la API con el token de la cuenta, que es lo que ya se hace con Mobbex y Openpay, y sumar la excepción a `CLAUDE.md`; (b) que alguien la valide a mano; (c) no convertirla en pedido de la tienda. **Decide Andrés antes de la etapa 3.** Las etapas 1 y 2 no tocan pedidos |
 | Token de renovación de un solo uso | Turno en la base con identificador, renovación más corta que el turno y relectura antes de marcar la cuenta caída (3.5). Queda el caso del corte entre recibir y guardar: se vuelve a vincular |
 | Pérdida de la clave de cifrado, o cambio de la clave secreta de la aplicación | Las dos cosas invalidan los tokens: se vuelve a vincular. La clave de cifrado se guarda solo en Vercel |
 | El stock de AIR no es el que se puede vender | La cuenta resta lo que la tienda ya reservó y pone cero si el dato de AIR es viejo o falta (sección 4). La columna `stock_por_deposito` mantiene a Mercado Libre solo con Rosario aunque la tienda sume un depósito |
 | El dólar de la tienda cambia | La ganancia se recalcula al abrir la pantalla; el precio en Mercado Libre no se mueve solo y queda "Desfasado" |
-| Reputación de una cuenta nueva | Sin ventas no hay reputación y los límites son más bajos. El panel muestra lo que informa Mercado Libre; no se prometen plazos |
+| Reputación de una cuenta nueva | Sin ventas no hay reputación y los límites son más bajos. El panel muestra lo que informa Mercado Libre; no se prometen plazos. Hasta tener reputación verde tampoco hay descuento individual ni campaña del vendedor (etapa 6) |
+| La publicidad se cobra por clic y no por venta | El porcentaje de los ajustes es una estimación cargada a mano y la pantalla lo dice. Arranca en 0: mientras Nico no haga publicidad, la cuenta no cambia. Si la hace desde Mercado Libre antes de la etapa 6, el gasto real no se ve en el panel: hay que cargar el porcentaje mirando el gasto en Mercado Libre. Desde la etapa 6 el gasto real va al lado |
+| Una promoción o un presupuesto de publicidad se come la ganancia | Regla de la etapa 6: nada baja la ganancia de la mínima sin aviso y confirmación, y lo que se activa fuera del panel se marca al leerlo. Hasta la etapa 6 el panel no lee promociones: un descuento puesto a mano en Mercado Libre no se ve en la cuenta de ganancia |
+| Crear o pausar publicidad por API está sin confirmar | La guía pública de Product Ads es solo de consulta y la de escritura pide contraseña. La etapa 6 se parte en dos para que la lectura no dependa de eso; mientras tanto, esas acciones se hacen en Mercado Libre |
 
 ## 8. Lo que tienen que hacer Nico y Andrés
 
@@ -600,7 +717,9 @@ Para la etapa 1, en este orden:
    y contar los productos de AIR sin peso y los de categorías sin medidas.
 3. **Nico:** en la aplicación de Mercado Libre, sumar la dirección de retorno nueva,
    `https://<dominio de la tienda>/api/mercadolibre/retorno`, sin sacar la que ya está. Dejar PKCE desactivado y
-   los permisos como están.
+   los permisos ya pedidos como están. En el mismo paso, si se confirma la decisión 17: pasar Publicidad y
+   Promociones, cupones y descuentos de "Sin acceso" a lectura y escritura, y avisar si Mercado Libre muestra que
+   la aplicación vuelve a revisión. La etapa 1 no usa esos permisos; hacerlo ahora evita autorizar dos veces.
 4. **Nico:** avisar cuando Mercado Libre apruebe la aplicación. Hasta entonces no se puede vincular.
 5. **Andrés:** aplicar la migración 183 en el proyecto `teqo` de Supabase, antes de publicar el código que la usa
    (`README.md:44-46`).
@@ -609,8 +728,8 @@ Para la etapa 1, en este orden:
    al repositorio.
 7. **Nico:** abrir el panel en el dominio de la dirección de retorno y, en Mercado Libre › Ajustes, tocar
    "Vincular cuenta", entrando con la cuenta titular de Mercado Libre de Teqo (un colaborador no sirve).
-8. **Nico:** en Ajustes, cargar ganancia objetivo y mínima, impuestos estimados y embalaje. Los impuestos, con el
-   contador.
+8. **Nico:** en Ajustes, cargar ganancia objetivo y mínima, impuestos estimados, embalaje y el porcentaje de
+   publicidad (0 si todavía no hace publicidad). Los impuestos, con el contador.
 9. **Nico:** cargar el peso de los productos de AIR que no lo tienen y las medidas de las categorías que falten;
    sin eso no se cotizan.
 10. **Nico:** tocar "Leer cargos" y comparar dos o tres productos con la calculadora de Mercado Libre.
@@ -620,3 +739,11 @@ Para la etapa 1, en este orden:
 Antes de la etapa 2: **Andrés** decide cómo se prueba con un usuario de prueba. Antes de la etapa 3: **Andrés**
 decide la regla de "pagado" y dónde viven las ventas (decisiones 3 y 11) y mide el arranque en frío (sección 7), y
 **Nico** suma en la aplicación la dirección de avisos y tilda los temas que indique esa etapa.
+
+Antes de la etapa 6: **Nico** confirma que la aplicación tiene Publicidad y Promociones, cupones y descuentos en
+lectura y escritura (decisión 17) y, si se cambiaron después de vincular, vuelve a tocar "Vincular cuenta"
+(SUPUESTO: un permiso sumado después pide autorizar de nuevo; la documentación no lo dice). Activa Publicidad en su
+cuenta de Mercado Libre (Mi perfil › Publicidad) si va a usarla, y decide cómo se mide un presupuesto contra la
+ganancia mínima (decisión 19). **Andrés** le pide a Mercado Libre el acceso a la guía de escritura de Product Ads o
+confirma con la cuenta real si se pueden crear y pausar campañas por API. La decisión 20, sobre las promociones
+automáticas, se toma antes: con la primera publicación de la etapa 2.
