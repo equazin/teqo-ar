@@ -24,3 +24,26 @@ export function costoDeElit(precio: number, impuestoInterno: number): number {
   const interno = impuestoInternoDeElit(impuestoInterno);
   return interno > 0 ? Number((precio * (1 + interno)).toFixed(4)) : precio;
 }
+
+/** Horas sin que ELIT confirme un producto para dejarlo sin stock cuando tampoco lo encuentra por su id. Igual que AIR. */
+export const HORAS_SIN_NOTICIAS_DE_ELIT = 48;
+
+/**
+ * Qué hacer con una fila vinculada cuando ELIT contesta que no tiene ese producto: la consulta por id volvió sin
+ * él. Una fila llega a esa consulta cuando ELIT lleva más de 20 horas sin informarla entre sus cambios.
+ * - Ya está sin stock: "sin_stock". Solo se anota la revisión, para volver a preguntar recién en el próximo repaso.
+ * - Tiene stock y lleva más de 48 horas sin confirmarse, o nunca se confirmó: "sin_stock". Conserva el costo y deja
+ *   de ofrecerse, para no vender algo que ELIT dejó de informar. Si ELIT lo vuelve a informar, se actualiza como
+ *   cualquier otro.
+ * - Tiene stock y la última confirmación es reciente: "esperar". No se toca y se pregunta de nuevo en la próxima
+ *   corrida.
+ */
+export function alNoEncontrarEnElit(
+  fila: { stock_available?: number | null; last_synced_at?: string | null },
+  ahora: Date,
+): "sin_stock" | "esperar" {
+  if ((fila.stock_available ?? 0) <= 0) return "sin_stock";
+  const confirmada = fila.last_synced_at ? Date.parse(fila.last_synced_at) : Number.NaN;
+  if (!Number.isFinite(confirmada)) return "sin_stock";
+  return ahora.getTime() - confirmada > HORAS_SIN_NOTICIAS_DE_ELIT * 60 * 60_000 ? "sin_stock" : "esperar";
+}

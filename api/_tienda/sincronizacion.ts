@@ -18,6 +18,7 @@ import { cotizacionDeAir, ErrorDeAir, hayCredencialesDeAir, metadatosDeAir, stoc
 import { descargarFoto } from "../_shared/descargaDeFotos.js";
 import { huellaDelCatalogo, pedirDespliegueDespues } from "../_shared/despliegue.js";
 import { consultarDolarBna, type TipoDeDolar } from "../_shared/dolarBna.js";
+import { alNoEncontrarEnElit } from "../_shared/elitReglas.js";
 import { camposDeElit, hayCredencialesDeElit, productoPorId, productosCambiadosDesde, type ProductoElit } from "../_shared/elitServidor.js";
 import { fail, methodNotAllowed, ok } from "../_shared/http.js";
 import { camposDeNewBytes, catalogoDeNewBytes, descripcionDeNewBytes, descripcionesDeNewBytes, hayCredencialesDeNewBytes, textoDeDescripcion } from "../_shared/newBytesServidor.js";
@@ -430,7 +431,7 @@ async function sincronizarElit(anterior: Corrida | null, hasta: number): Promise
       .filter((f) => f.external_id && !vistos.has(String(f.external_id)) && (!f.last_synced_at || Date.parse(f.last_synced_at) < limite))
       .sort((a, b) => (a.last_synced_at ?? "").localeCompare(b.last_synced_at ?? ""))
       .slice(0, REPASO_MAXIMO);
-    let noEncontrados = 0;
+    const noEncontradas: FilaDeProveedor[] = [];
     let repasoCompleto = true;
     await enTandas(viejas, CONSULTAS_A_LA_VEZ, async (fila) => {
       if (Date.now() > hasta) {
@@ -440,7 +441,7 @@ async function sincronizarElit(anterior: Corrida | null, hasta: number): Promise
       try {
         const producto = await productoPorId(String(fila.external_id));
         if (producto) vistos.set(String(fila.external_id), producto);
-        else noEncontrados += 1;
+        else noEncontradas.push(fila);
       } catch (e: unknown) {
         console.error("[sincronizacion] ELIT por id:", mensaje(e));
       }
@@ -457,9 +458,25 @@ async function sincronizarElit(anterior: Corrida | null, hasta: number): Promise
       }
       return { id: fila.id, product_id: fila.product_id, supplier_id: fila.supplier_id, ...campos, last_synced_at: ahora, updated_at: ahora };
     });
-    for (let i = 0; i < nuevas.length; i += 200) {
-      const { error: errorAlGuardar } = await supabase.from("product_suppliers").upsert(nuevas.slice(i, i + 200), { onConflict: "id" });
-      if (errorAlGuardar) throw new Error(`No se pudieron guardar las filas de ELIT: ${errorAlGuardar.message}`);
+    // El que ELIT ya no encuentra por su id queda sin stock y conserva el costo (alNoEncontrarEnElit), como en
+    // New Bytes y AIR. Solo si ELIT devolvió algún producto en esta corrida: si contesta vacío a todo, la falla
+    // puede ser suya y no se toca nada.
+    const elitContesto = cambios.productos.length > 0 || vistos.size > 0;
+    const sinStock: Array<Record<string, unknown>> = [];
+    if (elitContesto) {
+      const momento = new Date();
+      for (const fila of noEncontradas) {
+        if (alNoEncontrarEnElit(fila, momento) !== "sin_stock") continue;
+        if ((fila.stock_available ?? 0) !== 0) cambiados.add(fila.product_id);
+        sinStock.push({ id: fila.id, product_id: fila.product_id, supplier_id: fila.supplier_id, stock_available: 0, last_synced_at: ahora, updated_at: ahora });
+      }
+    }
+    // Dos tandas aparte: un upsert con columnas distintas por fila pondría en nulo las que faltan.
+    for (const tanda of [nuevas as Array<Record<string, unknown>>, sinStock]) {
+      for (let i = 0; i < tanda.length; i += 200) {
+        const { error: errorAlGuardar } = await supabase.from("product_suppliers").upsert(tanda.slice(i, i + 200), { onConflict: "id" });
+        if (errorAlGuardar) throw new Error(`No se pudieron guardar las filas de ELIT: ${errorAlGuardar.message}`);
+      }
     }
     if (cambiados.size > 0) {
       const { error: errorAlPasar } = await supabase.rpc("reconciliar_costos_y_stock", { p_ids: [...cambiados] });
@@ -474,7 +491,7 @@ async function sincronizarElit(anterior: Corrida | null, hasta: number): Promise
         vinculados: porExterno.size,
         revisados: nuevas.length,
         productos_cambiados: cambiados.size,
-        no_encontrados: noEncontrados,
+        no_encontrados: noEncontradas.length,
       },
       completa: cambios.completo,
     };
