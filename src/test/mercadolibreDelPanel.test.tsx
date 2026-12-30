@@ -226,6 +226,21 @@ const celda = (nombre: string, columna: string) => {
 };
 const abrir = (nombre: string) => fireEvent.click(screen.getByRole("button", { name: `Ver cuenta de ${nombre}` }));
 
+describe("Los impuestos sin cargar", () => {
+  const AVISO = "La ganancia todavía no descuenta impuestos.";
+  const uno = (ajustes: AjustesDeMercadoLibre) => respuestaDeProductos([producto({ id: 1, nombre: "Monitor", precio: 200000, leido: 200000, ajustes })], { ajustes });
+
+  it("en 0 avisa que la ganancia no los descuenta", async () => {
+    await mostrarPublicaciones(uno(AJUSTES));
+    expect(screen.getByText(AVISO)).toBeInTheDocument();
+  });
+
+  it("con uno cargado no avisa", async () => {
+    await mostrarPublicaciones(uno({ ...AJUSTES, iibb_pct: 3 }));
+    expect(screen.queryByText(AVISO)).toBeNull();
+  });
+});
+
 describe("Mercado Libre en el menú del panel", () => {
   it("tiene su módulo con dos pestañas, las dos solo para administradores", () => {
     const modulo = NAV_MODULES.find((m) => m.id === "mercadolibre");

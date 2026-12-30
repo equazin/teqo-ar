@@ -808,6 +808,9 @@ export function MercadoLibrePublicaciones({ activa = true, onNavigateTab }: { ac
   };
   const legibles = visibles.filter((p) => porQueNoSeLee(p, conexion, modalidad) === null).map((p) => p.product_id);
 
+  // Con los impuestos sin cargar, "Cumple el objetivo" cuenta de más: se dice arriba de la tabla.
+  const sinImpuestos = productos.length > 0 && ajustes.iibb_pct + ajustes.otros_impuestos_pct === 0;
+
   return (
     <div className="flex min-w-0 flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -864,6 +867,11 @@ export function MercadoLibrePublicaciones({ activa = true, onNavigateTab }: { ac
         </div>
       )}
       {dolar === null && <p className="text-sm text-danger">Falta la cotización del dólar: los productos que AIR cotiza en dólares quedan sin costo. Cargala en Configuración › Dólar y margen.</p>}
+      {sinImpuestos && (
+        <p className="rounded-2xl border border-border bg-secondary px-5 py-4 text-sm">
+          <strong>La ganancia todavía no descuenta impuestos.</strong> En Ajustes están en 0: cargá los que te pase el contador antes de decidir un precio.
+        </p>
+      )}
 
       {productos.length === 0 ? (
         <p className="text-sm text-muted-foreground">No hay productos de AIR publicados en la tienda. Aparecen acá cuando están publicados y vinculados con AIR.</p>
@@ -930,7 +938,7 @@ export function MercadoLibrePublicaciones({ activa = true, onNavigateTab }: { ac
                 <thead className="bg-secondary text-[13px] text-muted-foreground">
                   <tr>
                     {COLUMNAS.map((columna, i) => (
-                      <th key={columna.nombre} scope="col" className={cn("px-3 py-3 font-medium first:pl-4 last:pr-4", columna.numero && "text-right", i === 0 && "w-[23%]", i === COLUMNAS.length - 1 && "w-[16%]")}>
+                      <th key={columna.nombre} scope="col" className={cn("px-3 py-3 font-medium first:pl-4 last:pr-4", columna.numero && "text-right", i === 0 && "w-[23%]", (i === 1 || i === 4) && "min-w-[124px]", i === COLUMNAS.length - 1 && "w-[13%]")}>
                         {columna.nombre}
                       </th>
                     ))}
