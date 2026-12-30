@@ -75,7 +75,8 @@ pedidos, los pagos y la auditoría.
   por la función única `api/tienda.ts` con rewrites en vercel.json: el plan Hobby de Vercel admite 12 funciones por deploy.
 - Mayoristas: ELIT, New Bytes y AIR actualizan costos y stock solos en cada corrida (`api/_tienda/sincronizacion.ts`,
   módulo `sincronizacion`). El costo de ELIT y de AIR es el precio más el impuesto interno, que informan aparte del
-  IVA (`api/_shared/elitReglas.ts` y `api/_shared/airReglas.ts`). AIR se enciende y se le eligen los depósitos que cuentan como stock en Precios › Dólar; sus
+  IVA (`api/_shared/elitReglas.ts` y `api/_shared/airReglas.ts`). El producto que un mayorista deja de informar
+  queda sin stock y conserva el último costo; en ELIT y en AIR, después de 48 horas sin confirmarse. AIR se enciende y se le eligen los depósitos que cuentan como stock en Precios › Dólar; sus
   credenciales van en Vercel (`AIR_API_USER` y `AIR_API_PASS`). Un producto de AIR se vincula a uno existente solo por
   número de parte o código de barras idéntico; el resto entra sin publicar. Reglas: `api/_shared/airReglas.ts`.
   AIR no manda fotos con el stock: en cada corrida, a los productos vinculados que no tienen foto se les piden las de

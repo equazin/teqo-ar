@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { costoDeElit, impuestoInternoDeElit } from "../../api/_shared/elitReglas";
+import { alNoEncontrarEnElit, costoDeElit, HORAS_SIN_NOTICIAS_DE_ELIT, impuestoInternoDeElit } from "../../api/_shared/elitReglas";
 import { camposDeElit } from "../../api/_shared/elitServidor";
 
 // Los números de estas pruebas son inventados: no son precios ni costos de ningún producto real.
@@ -51,5 +51,31 @@ describe("el costo de un producto de ELIT", () => {
     expect(campos.cost_price).toBe(80);
     expect(campos.source_cost_price).toBe(80);
     expect(campos.stock_available).toBe(1);
+  });
+});
+
+describe("un producto que ELIT ya no encuentra", () => {
+  const ahora = new Date("2026-03-10T12:00:00Z");
+  const hace = (horas: number) => new Date(ahora.getTime() - horas * 60 * 60_000).toISOString();
+
+  it("con stock y confirmado hace poco se deja como está", () => {
+    expect(alNoEncontrarEnElit({ stock_available: 5, last_synced_at: hace(21) }, ahora)).toBe("esperar");
+    expect(alNoEncontrarEnElit({ stock_available: 5, last_synced_at: hace(HORAS_SIN_NOTICIAS_DE_ELIT) }, ahora)).toBe("esperar");
+  });
+
+  it("con stock y más de 48 horas sin confirmarse queda sin stock", () => {
+    expect(alNoEncontrarEnElit({ stock_available: 5, last_synced_at: hace(HORAS_SIN_NOTICIAS_DE_ELIT + 1) }, ahora)).toBe("sin_stock");
+    expect(alNoEncontrarEnElit({ stock_available: 1, last_synced_at: hace(24 * 15) }, ahora)).toBe("sin_stock");
+  });
+
+  it("si nunca se confirmó, o la fecha no se puede leer, queda sin stock", () => {
+    expect(alNoEncontrarEnElit({ stock_available: 3, last_synced_at: null }, ahora)).toBe("sin_stock");
+    expect(alNoEncontrarEnElit({ stock_available: 3 }, ahora)).toBe("sin_stock");
+    expect(alNoEncontrarEnElit({ stock_available: 3, last_synced_at: "sin fecha" }, ahora)).toBe("sin_stock");
+  });
+
+  it("si ya estaba sin stock solo se anota la revisión, aunque sea reciente", () => {
+    expect(alNoEncontrarEnElit({ stock_available: 0, last_synced_at: hace(21) }, ahora)).toBe("sin_stock");
+    expect(alNoEncontrarEnElit({ stock_available: null, last_synced_at: hace(1) }, ahora)).toBe("sin_stock");
   });
 });
