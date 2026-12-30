@@ -457,9 +457,9 @@ Una por commit de fase o PR, en orden, en la rama `teqo`.
 
 ### Etapa 1. Conexión y ganancia, en solo lectura
 
-**Estado al 30/12/2026: programada, sin publicar y sin probar con la cuenta real.** Las pruebas usan una base y un
-Mercado Libre simulados. Falta aplicar la migración 183 antes de publicar el código, registrar la dirección de retorno
-en la aplicación de Mercado Libre, cargar las tres variables en Vercel, vincular la cuenta y comparar los cargos leídos
+**Estado al 30/12/2026: publicada en la tienda, sin probar con la cuenta real.** Las pruebas usan una base y un
+Mercado Libre simulados. La migración 183 está aplicada en la base de la tienda desde ese día. Falta registrar la
+dirección de retorno en la aplicación de Mercado Libre, cargar las tres variables en Vercel, vincular la cuenta y comparar los cargos leídos
 con el simulador de Mercado Libre. Siguen abiertas las decisiones [A CONFIRMAR] de la cuenta de ganancia.
 
 Vincula la cuenta, lee los costos de vender y muestra la ganancia de cada producto de AIR. No publica ni cambia

@@ -87,8 +87,8 @@ pedidos, los pagos y la auditoría.
   muestra, por cada producto de AIR, cuánto queda después del cargo por vender, el envío, los impuestos, la publicidad y
   el costo, con el stock de Rosario. No publica ni cambia nada en Mercado Libre. Solo para administradores, en las
   pantallas Publicaciones y ganancia y Ajustes de Mercado Libre (`api/_tienda/mercadolibre.ts`, módulo `mercadolibre`; las reglas están en
-  `api/_shared/mercadolibreReglas.ts`). Falta para usarlo: aplicar la migración 183 en una sola transacción y antes de
-  publicar el código (AIR ya escribe sus columnas nuevas); registrar en la aplicación de Mercado Libre la dirección
+  `api/_shared/mercadolibreReglas.ts`). La migración 183 está aplicada desde el 30/12/2026 (la lectura de AIR
+  escribe sus columnas nuevas). Falta para usarlo: registrar en la aplicación de Mercado Libre la dirección
   `<VITE_SITE_URL>/api/mercadolibre/retorno`; y cargar en Vercel `MERCADOLIBRE_APP_ID`, `MERCADOLIBRE_CLIENT_SECRET` y
   `MERCADOLIBRE_CLAVE_DE_CIFRADO` (`.env.example`). Los permisos de la cuenta se guardan cifrados en la base: si cambia la
   clave de cifrado hay que vincular de nuevo. Los mantiene al día una tarea diaria de la base (`tienda-mercadolibre`). Con
