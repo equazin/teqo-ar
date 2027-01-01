@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
 import { armarPdfDelPedido, type DatosDelComprobante } from "@/lib/panel/pdfDelPedido";
+import { nombreDelNumeroDeCuenta } from "@/lib/tienda/pagos";
 
 const ejemplo: DatosDelComprobante = {
   numero: "ORD-0022",
@@ -50,5 +51,13 @@ describe("PDF del pedido", () => {
   it("sin transferencia muestra el enlace para pagar", () => {
     const doc = armarPdfDelPedido({ ...ejemplo, medio_pago: "mercadopago", cuenta: null }, null);
     expect(doc.output()).toContain("teqo.com.ar/compra/22");
+  });
+});
+
+describe("el número de la cuenta para transferir", () => {
+  it("es CVU en una billetera y CBU en un banco", () => {
+    expect(nombreDelNumeroDeCuenta("0000000000000000000000")).toBe("CVU");
+    expect(nombreDelNumeroDeCuenta("1110000000000000000000")).toBe("CBU");
+    expect(nombreDelNumeroDeCuenta(null)).toBe("CBU");
   });
 });

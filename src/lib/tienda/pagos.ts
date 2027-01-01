@@ -26,6 +26,9 @@ export interface DatosDeTransferencia {
   vence_en: string | null;
 }
 
+/** Cómo se llama el número de la cuenta: CVU si es de una billetera (empieza con 000, como las de Mercado Pago), CBU si es de un banco. */
+export const nombreDelNumeroDeCuenta = (numero: string | null | undefined): "CVU" | "CBU" => (numero?.startsWith("000") ? "CVU" : "CBU");
+
 export function datosDeTransferencia(id: number, token: string): Promise<DatosDeTransferencia> {
   return pedir<DatosDeTransferencia>(`transferencia&id=${id}&token=${encodeURIComponent(token)}`);
 }

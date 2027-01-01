@@ -9,8 +9,8 @@ import { CUOTAS_SIN_INTERES } from "@/lib/tienda/precios";
 const CAMPOS: Array<{ clave: "titular" | "cuit" | "banco" | "cbu" | "alias"; etiqueta: string }> = [
   { clave: "titular", etiqueta: "Titular de la cuenta" },
   { clave: "cuit", etiqueta: "CUIT del titular" },
-  { clave: "banco", etiqueta: "Banco" },
-  { clave: "cbu", etiqueta: "CBU (22 números)" },
+  { clave: "banco", etiqueta: "Banco o billetera" },
+  { clave: "cbu", etiqueta: "CBU o CVU (22 números)" },
   { clave: "alias", etiqueta: "Alias" },
 ];
 

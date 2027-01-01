@@ -10,7 +10,7 @@ import { ExtrasDeLaCompra } from "@/components/tienda/ExtrasDeLaCompra";
 import { ResumenDeCompra } from "@/components/tienda/ResumenDeCompra";
 import { reponerEnElCarrito } from "@/lib/tienda/carrito";
 import { formatearPesos } from "@/lib/tienda/dinero";
-import { crearPreferencia, datosDeTransferencia, type DatosDeTransferencia } from "@/lib/tienda/pagos";
+import { crearPreferencia, datosDeTransferencia, nombreDelNumeroDeCuenta, type DatosDeTransferencia } from "@/lib/tienda/pagos";
 import { obtenerPedido, type PedidoPublico } from "@/lib/tienda/pedidos";
 import { esFecha, fechaLarga } from "@/lib/tienda/preventa";
 import { medirCompra } from "@/lib/tienda/medicion";
@@ -110,7 +110,7 @@ function PagarPorTransferencia({ pedido, token }: { pedido: PedidoPublico; token
           <dd className="tabular-nums">{cuenta.cuit ?? "[A CONFIRMAR]"}</dd>
           <dt className="text-muted-foreground">Banco</dt>
           <dd>{cuenta.banco ?? "[A CONFIRMAR]"}</dd>
-          <dt className="text-muted-foreground">CBU</dt>
+          <dt className="text-muted-foreground">{nombreDelNumeroDeCuenta(cuenta.cbu)}</dt>
           <dd className="font-mono tabular-nums">{cuenta.cbu}</dd>
           {cuenta.alias && (
             <>

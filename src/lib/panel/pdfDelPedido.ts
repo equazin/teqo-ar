@@ -1,5 +1,6 @@
 import jsPDF from "jspdf";
 import { llamarPagos, NOMBRE_DEL_MEDIO } from "@/lib/api/pagos";
+import { nombreDelNumeroDeCuenta } from "@/lib/tienda/pagos";
 
 /**
  * El PDF del pedido para mandarle al comprador (Ventas › Pagos › Descargar PDF). Diseño elegido por Nico el 22/12/2026:
@@ -218,7 +219,7 @@ export function armarPdfDelPedido(d: DatosDelComprobante, logo: string | null): 
     dato("Titular", d.cuenta.titular);
     dato("CUIT", d.cuenta.cuit);
     dato("Banco", d.cuenta.banco);
-    dato("CBU", d.cuenta.cbu);
+    dato(nombreDelNumeroDeCuenta(d.cuenta.cbu), d.cuenta.cbu);
     dato("Alias", d.cuenta.alias);
   } else if (d.enlace) {
     doc.text("Para pagar", margen + 5, yIzq);
