@@ -102,7 +102,7 @@ export const ACLARACION_DEL_RETIRO = "Pasá a retirar recién cuando te llegue e
 
 /**
  * Si este carrito se puede retirar en el local y, si se puede, dónde y cuándo. No se ofrece cuando el retiro está
- * apagado o cuando algún producto sale directo del depósito de un mayorista. Ante un error tampoco: queda el envío.
+ * apagado o sin la dirección y el horario. Ante un error tampoco: queda el envío.
  * El servidor lo vuelve a mirar al confirmar la compra.
  */
 export async function consultarRetiro(items: ItemDeEnvio[]): Promise<RetiroEnElLocal | null> {

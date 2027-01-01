@@ -9,9 +9,9 @@ const VACIO: ConfiguracionDeRetiro = { activo: false, direccion: "", horario: ""
 
 /**
  * Configuración › Envíos: el retiro en el local. Encendido y con la dirección y el horario cargados, la compra lo ofrece
- * al principio del paso de envío, sin cargo y sin pedir la dirección de quien compra. No se ofrece si el carrito lleva
- * productos que despacha directo un mayorista. Quien compra pasa a retirar recién con el aviso de pedido listo, que sale
- * por email al marcar la compra como lista para retirar.
+ * al principio del paso de envío, sin cargo y sin pedir la dirección de quien compra. Vale para toda la tienda: lo que
+ * despacha directo un mayorista se le pide con entrega en el local. Quien compra pasa a retirar recién con el aviso de
+ * pedido listo, que sale por email al marcar la compra como lista para retirar.
  */
 export function RetiroEnElLocal() {
   const [retiro, setRetiro] = useState<ConfiguracionDeRetiro | null>(null);
@@ -64,7 +64,7 @@ export function RetiroEnElLocal() {
         <p className="mt-1 text-sm text-muted-foreground">
           Con el retiro activado, la compra ofrece pasar a buscar el pedido por el local, sin cargo y sin pedir dirección. A quien compra se le
           aclara que pase recién cuando le llegue el aviso de pedido listo: ese aviso sale por email cuando marcás la compra como lista para
-          retirar. No se ofrece si el carrito lleva productos que despacha directo un mayorista.
+          retirar. Vale para todos los productos: lo que despacha directo un mayorista, como New Bytes, pedíselo con entrega en el local.
         </p>
       </div>
       <form onSubmit={guardar} className="space-y-3">

@@ -1265,7 +1265,7 @@ function impedimentos(pedido: PedidoParaNewBytes, lineas: LineaParaNewBytes[]): 
   if (pedido.direccion_envio?.opcion === "sucursal") motivos.push("El comprador eligió retirar en una sucursal del transporte: New Bytes envía a domicilio. Cargalo a mano.");
   // Con retiro en el local no hay domicilio de entrega: no se piden los datos que faltan, se avisa por qué no va.
   const retira = pedido.direccion_envio?.opcion === ID_DE_RETIRO;
-  if (retira) motivos.push("El comprador retira en el local: New Bytes envía al domicilio de quien compra. Cargalo a mano.");
+  if (retira) motivos.push("El comprador retira en el local. Desde acá solo se le pide a New Bytes con envío al domicilio de quien compra: hacé la compra en nb.com.ar con entrega en el local.");
   const direccion = direccionParaNewBytes(pedido.direccion_envio, pedido.comprador_telefono);
   if (!retira && "faltan" in direccion) motivos.push(`Faltan datos del envío: ${direccion.faltan.join(", ")}.`);
   if (!pedido.comprador_nombre?.trim() || !pedido.comprador_email?.trim()) motivos.push("Faltan el nombre o el email del comprador.");

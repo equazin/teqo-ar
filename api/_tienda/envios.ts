@@ -508,15 +508,16 @@ async function envioDeLosDirectos(
 }
 
 /**
- * El retiro en el local para ese carrito, o nulo si no se ofrece: está apagado o sin dirección y horario, o algún
- * producto sale directo del depósito de un mayorista y no pasa por el local. No tiene costo ni depende del destino,
- * así que no entra en la cotización: la compra lo pregunta aparte y el servidor lo vuelve a mirar al confirmar.
+ * El retiro en el local para ese carrito, o nulo si no se ofrece: está apagado, sin dirección y horario, o no hay nada
+ * que retirar. Vale para toda la tienda (pedido de Nico del 1/1/2027), también para lo que despacha directo un
+ * mayorista: eso se le pide con entrega en el local. No tiene costo ni depende del destino, así que no entra en la
+ * cotización: la compra lo pregunta aparte y el servidor lo vuelve a mirar al confirmar.
  */
 export async function retiroEnElLocal(supabase: Supabase, items: ItemDelEnvio[]): Promise<OpcionDeEnvio | null> {
   const { retiro } = await leerConfiguracion(supabase);
   if (!retiroListo(retiro)) return null;
   const partes = await partesDelEnvio(supabase, items);
-  if (partes.length === 0 || partes.some((p) => p.directo)) return null;
+  if (partes.length === 0) return null;
   const { direccion, horario, indicaciones } = retiro;
   return {
     id: ID_DE_RETIRO,

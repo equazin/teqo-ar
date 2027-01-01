@@ -231,11 +231,11 @@ describe("Retiro en el local: cuándo se ofrece", () => {
     expect(await seOfrece()).toBeNull();
   });
 
-  it("no se ofrece si algún producto lo despacha directo un mayorista", async () => {
+  it("se ofrece también si algún producto lo despacha directo un mayorista, sin cargo", async () => {
     estado.partes = [parte(1, false), parte(2, true)];
-    expect(await seOfrece()).toBeNull();
+    expect(await seOfrece()).toMatchObject({ forma: "local", precio: 0, retiro: RETIRO });
     estado.partes = [parte(2, true)];
-    expect(await seOfrece()).toBeNull();
+    expect(await seOfrece()).toMatchObject({ forma: "local", precio: 0, retiro: RETIRO });
   });
 
   it("no se ofrece si el carrito no tiene nada que retirar", async () => {
@@ -255,7 +255,7 @@ describe("POST /api/envios?recurso=retiro: lo que pregunta la compra al abrirse"
     guardarRetiro({ activo: false, ...RETIRO });
     expect((await pedir("POST", "retiro", { items: ITEMS }, "10.1.0.2")).json).toEqual({ ok: true, data: { retiro: null } });
     guardarRetiro({ activo: true, ...RETIRO });
-    estado.partes = [parte(1, true)];
+    estado.partes = [];
     expect((await pedir("POST", "retiro", { items: ITEMS }, "10.1.0.2")).json).toEqual({ ok: true, data: { retiro: null } });
   });
 
@@ -377,10 +377,11 @@ describe("Compra con retiro en el local", () => {
     expect(estado.mails).toHaveLength(0);
   });
 
-  it("no crea el pedido si el carrito lleva un producto que despacha directo un mayorista", async () => {
+  it("crea el pedido con retiro y sin costo aunque un producto lo despache directo un mayorista", async () => {
     estado.partes = [parte(1, true)];
-    await expect(crearPedido(pedidoConRetiro(), null)).rejects.toThrow(MENSAJE_SIN_RETIRO);
-    expect(alCrear()).toBeNull();
+    const { aviso } = await crearPedido(pedidoConRetiro(), null);
+    await aviso;
+    expect(alCrear()).toMatchObject({ p_envio_costo: 0, p_direccion: { opcion: "local" } });
   });
 
   it("el retiro nunca tiene costo: si la compra vio un precio, se le pide que elija de nuevo", async () => {
