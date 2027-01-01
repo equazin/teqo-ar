@@ -5,12 +5,16 @@ import { Button } from "@/components/ui/button";
 import type { LineaDeDespachoDirecto, PedidoDeLaTienda } from "@/lib/api/pagos";
 import { PedirANewBytes } from "./PedirANewBytes";
 
+/** La compra es con retiro en el local: la dirección solo guarda la forma de entrega. */
+const esConRetiro = (pedido: PedidoDeLaTienda) => pedido.direccion_envio?.opcion === "local";
+
 const esNewBytes = (proveedor: string) => proveedor.toLowerCase().replace(/\s+/g, "") === "newbytes";
 
 /** El texto para cargar el pedido en el sitio del mayorista: productos, cliente y dirección. */
 function textoParaElMayorista(pedido: PedidoDeLaTienda, lineas: LineaDeDespachoDirecto[]): string {
   const d = pedido.direccion_envio ?? {};
   const calle = [d.calle, d.numero, d.piso].filter(Boolean).join(" ");
+  const destino = [calle, d.localidad, d.provincia, d.codigo_postal ? `CP ${d.codigo_postal}` : null].filter(Boolean).join(", ");
   return [
     `Pedido ${pedido.order_number}`,
     ...lineas.map((l) => `${l.cantidad} x ${l.nombre}${l.sku ? ` (${l.sku})` : ""}${l.id_del_mayorista ? ` · id ${l.id_del_mayorista}` : ""}`),
@@ -19,7 +23,7 @@ function textoParaElMayorista(pedido: PedidoDeLaTienda, lineas: LineaDeDespachoD
     pedido.comprador_documento ? `Documento: ${pedido.comprador_documento}` : null,
     pedido.comprador_telefono ? `Teléfono: ${pedido.comprador_telefono}` : null,
     pedido.comprador_email ? `Email: ${pedido.comprador_email}` : null,
-    `Dirección: ${[calle, d.localidad, d.provincia, d.codigo_postal ? `CP ${d.codigo_postal}` : null].filter(Boolean).join(", ")}`,
+    esConRetiro(pedido) ? "Entrega: en nuestro local (el cliente lo retira ahí)" : `Dirección: ${destino}`,
     d.referencias ? `Referencias: ${d.referencias}` : null,
   ]
     .filter((linea) => linea !== null)
@@ -57,6 +61,8 @@ export function DespachoDirecto({
     }
   }
 
+  // Con retiro en el local, el mayorista lo manda al local y de ahí lo retira quien compró.
+  const deQuien = esConRetiro(pedido) ? "del local" : "del cliente";
   const listoParaPedir = pedido.status === "pagado" || pedido.status === "preparando";
 
   return (
@@ -89,8 +95,8 @@ export function DespachoDirecto({
           <p className="text-xs text-muted-foreground">
             {listoParaPedir
               ? puedeComprar && esNewBytes(proveedor)
-                ? "Pedíselo con el botón, que te muestra la compra antes de hacerla, o cargalo a mano en su sitio con la dirección del cliente."
-                : `Cargá este pedido en el sitio de ${proveedor} con la dirección del cliente para que lo despache.`
+                ? `Pedíselo con el botón, que te muestra la compra antes de hacerla, o cargalo a mano en su sitio con la dirección ${deQuien}.`
+                : `Cargá este pedido en el sitio de ${proveedor} con la dirección ${deQuien} para que lo despache.`
               : `Se le pide a ${proveedor} cuando el pedido esté pagado.`}
           </p>
         </div>

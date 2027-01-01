@@ -11,6 +11,7 @@ import { cuotasDeLaPreferencia, esDeMercadoPago, MEDIOS_DE_LA_TIENDA, NOMBRE_DEL
 import { listarCompradores } from "./compradores.js";
 import { crearPedido, editarPedido } from "./checkout.js";
 import { ID_DE_RETIRO } from "../_shared/retiro.js";
+import { CLAVE_DE_ENTREGA_EN_LOCAL, destinoDeLaCompra, leerEntregaEnLocal, type DestinoDeLaCompra } from "../_shared/entregaEnLocal.js";
 import { pedidoDelPanelSchema } from "../_shared/schemas.js";
 import { waitUntil } from "@vercel/functions";
 import {
@@ -1105,7 +1106,7 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
       const t = cuerpo.transferencia;
       const limpio = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
       const cuenta: ConfiguracionDeTransferencia = { titular: limpio(t.titular, 120), cuit: limpio(t.cuit, 20), banco: limpio(t.banco, 80), cbu: limpio(t.cbu, 30), alias: limpio(t.alias, 40) };
-      if (cuenta.cbu && !/^\d{22}$/.test(cuenta.cbu)) return fail(res, "El CBU tiene 22 números.");
+      if (cuenta.cbu && !/^\d{22}$/.test(cuenta.cbu)) return fail(res, "El CBU o CVU tiene 22 números.");
       const { error } = await supabase.from("tienda_configuracion").update({ valor: cuenta, actualizado_en: ahora, actualizado_por: userId }).eq("clave", "transferencia");
       if (error) throw new Error(error.message);
     }
@@ -1179,7 +1180,7 @@ async function vencer(req: VercelRequest, res: VercelResponse) {
   return ok(res, { vencidos: Number(data ?? 0), horas, horas_mercadopago: horasDeMercadoPago });
 }
 
-// ── Panel: la compra a New Bytes con envío directo al comprador ─────────────
+// ── Panel: la compra a New Bytes con envío directo al comprador, o al local si la compra es con retiro ─────────────
 // Decisión de Nico del 17/12/2026: el panel arma la compra y sale recién cuando él la confirma. Cada intento queda en
 // activity_logs (nb_compra_iniciada → nb_compra_hecha, nb_compra_fallida o nb_compra_dudosa) con el modo (prueba o
 // produccion), y eso impide pedir dos veces el mismo pedido.
@@ -1195,7 +1196,14 @@ interface PedidoParaNewBytes {
   comprador_telefono: string | null;
   direccion_envio: DireccionDelPedido | null;
   shipping_cost: number | null;
-  envio_detalle: { new_bytes?: { transporte_id?: unknown; transporte?: unknown; costo?: unknown } | null } | null;
+  envio_detalle: { opcion?: unknown; new_bytes?: { transporte_id?: unknown; transporte?: unknown; costo?: unknown } | null } | null;
+}
+
+/** A dónde manda New Bytes este pedido: al domicilio de quien compra o, si la compra es con retiro, al local. */
+async function destinoParaNewBytes(pedido: PedidoParaNewBytes): Promise<DestinoDeLaCompra> {
+  const { data, error } = await getSupabaseAdmin().from("tienda_configuracion").select("valor").eq("clave", CLAVE_DE_ENTREGA_EN_LOCAL).maybeSingle();
+  if (error) throw new Error(error.message);
+  return destinoDeLaCompra(pedido, leerEntregaEnLocal((data as { valor?: unknown } | null)?.valor));
 }
 
 /** El envío que New Bytes cotizó al vender (lo que pagó el comprador), si el pedido lo tiene guardado. */
@@ -1256,19 +1264,21 @@ async function datosParaNewBytes(orderId: number): Promise<{ pedido: PedidoParaN
 }
 
 /** Lo que impide pedirle este pedido a New Bytes, o la lista vacía. */
-function impedimentos(pedido: PedidoParaNewBytes, lineas: LineaParaNewBytes[]): string[] {
+function impedimentos(pedido: PedidoParaNewBytes, lineas: LineaParaNewBytes[], destino: DestinoDeLaCompra): string[] {
   const motivos: string[] = [];
   if (!ESTADOS_PARA_PEDIR.has(pedido.status)) motivos.push(`El pedido está "${pedido.status}": se le pide a New Bytes cuando está pagado.`);
   if (lineas.length === 0) motivos.push("Este pedido no tiene productos que despache New Bytes.");
   const sinCodigo = lineas.filter((l) => !/^\d+$/.test(l.id_del_mayorista ?? ""));
   if (sinCodigo.length) motivos.push(`Falta el código de New Bytes de: ${sinCodigo.map((l) => l.nombre).join(", ")}.`);
   if (pedido.direccion_envio?.opcion === "sucursal") motivos.push("El comprador eligió retirar en una sucursal del transporte: New Bytes envía a domicilio. Cargalo a mano.");
-  // Con retiro en el local no hay domicilio de entrega: no se piden los datos que faltan, se avisa por qué no va.
-  const retira = pedido.direccion_envio?.opcion === ID_DE_RETIRO;
-  if (retira) motivos.push("El comprador retira en el local. Desde acá solo se le pide a New Bytes con envío al domicilio de quien compra: hacé la compra en nb.com.ar con entrega en el local.");
-  const direccion = direccionParaNewBytes(pedido.direccion_envio, pedido.comprador_telefono);
-  if (!retira && "faltan" in direccion) motivos.push(`Faltan datos del envío: ${direccion.faltan.join(", ")}.`);
-  if (!pedido.comprador_nombre?.trim() || !pedido.comprador_email?.trim()) motivos.push("Faltan el nombre o el email del comprador.");
+  // Con retiro en el local New Bytes entrega en el local, con los datos que carga el panel.
+  if (destino.faltaCargar.length) {
+    motivos.push(`El comprador retira en el local. Para que New Bytes lo mande ahí, cargá en Configuración › Envíos, en Recibir en el local: ${destino.faltaCargar.join(", ")}.`);
+    return motivos;
+  }
+  const direccion = direccionParaNewBytes(destino.direccion, destino.telefono);
+  if ("faltan" in direccion) motivos.push(`Faltan datos del envío: ${direccion.faltan.join(", ")}.`);
+  if (!destino.enElLocal && (!destino.nombre || !destino.email)) motivos.push("Faltan el nombre o el email del comprador.");
   return motivos;
 }
 
@@ -1298,7 +1308,8 @@ async function prepararCompraNewBytes(req: VercelRequest, res: VercelResponse) {
   const { pedido, lineas } = datos;
   const modo = modoDeCompras();
   const base = baseDeCompras(modo);
-  const motivos = impedimentos(pedido, lineas);
+  const destino = await destinoParaNewBytes(pedido);
+  const motivos = impedimentos(pedido, lineas, destino);
   const intento = await ultimoIntento(orderId, modo);
   const estado = estadoPorIntento(intento);
   if (estado === "hecha") motivos.unshift("Este pedido ya se le pidió a New Bytes.");
@@ -1309,7 +1320,7 @@ async function prepararCompraNewBytes(req: VercelRequest, res: VercelResponse) {
   let notaDeEnvios: string | null = null;
   let medios: Awaited<ReturnType<typeof mediosDePagoDeNewBytes>> = [];
   if (motivos.length === 0) {
-    const direccion = direccionParaNewBytes(pedido.direccion_envio, pedido.comprador_telefono);
+    const direccion = direccionParaNewBytes(destino.direccion, destino.telefono);
     const cp = "direccion" in direccion ? direccion.direccion.codigoPostal : "";
     const items = lineas.map((l) => ({ productId: Number(l.id_del_mayorista), cantidad: l.cantidad }));
     const [cotizacion, leidos] = await Promise.allSettled([cotizarDropshipping(base, items, cp), mediosDePagoDeNewBytes(base)]);
@@ -1338,7 +1349,7 @@ async function prepararCompraNewBytes(req: VercelRequest, res: VercelResponse) {
     );
   }
   const motivoModo = motivoParaNoComprar(modo, base);
-  const d = pedido.direccion_envio ?? {};
+  const d = destino.direccion;
   return ok(res, {
     modo,
     puede_comprar: motivos.length === 0 && motivoModo === null,
@@ -1349,6 +1360,8 @@ async function prepararCompraNewBytes(req: VercelRequest, res: VercelResponse) {
       id: pedido.id,
       order_number: pedido.order_number,
       comprador: pedido.comprador_nombre,
+      en_el_local: destino.enElLocal,
+      recibe: destino.nombre || null,
       direccion: [[d.calle, d.numero, d.piso].filter(Boolean).join(" "), d.localidad, d.provincia, d.codigo_postal ? `CP ${d.codigo_postal}` : null].filter(Boolean).join(", "),
       envio_cobrado: pedido.shipping_cost === null ? null : Number(pedido.shipping_cost),
       envio_cotizado: envioCotizadoAlVender(pedido),
@@ -1381,23 +1394,24 @@ async function comprarANewBytes(req: VercelRequest, res: VercelResponse) {
   const datos = await datosParaNewBytes(orderId);
   if (!datos) return fail(res, "No existe ese pedido.", 404);
   const { pedido, lineas } = datos;
-  const motivos = impedimentos(pedido, lineas);
+  const destino = await destinoParaNewBytes(pedido);
+  const motivos = impedimentos(pedido, lineas, destino);
   if (motivos.length) return fail(res, motivos[0], 409);
   const estado = estadoPorIntento(await ultimoIntento(orderId, modo));
   if (estado === "hecha") return fail(res, "Este pedido ya se le pidió a New Bytes.", 409);
   if (estado === "revisar" && cuerpo.revisado !== true) return fail(res, "Hay un intento anterior sin resultado claro. Revisá tus pedidos en nb.com.ar y confirmá que no salió antes de repetirla.", 409);
 
-  const direccion = direccionParaNewBytes(pedido.direccion_envio, pedido.comprador_telefono);
+  const direccion = direccionParaNewBytes(destino.direccion, destino.telefono);
   if (!("direccion" in direccion)) return fail(res, "Faltan datos del envío.", 409);
   const items = lineas.map((l) => ({ productId: Number(l.id_del_mayorista), cantidad: l.cantidad }));
-  const base_metadata = { modo, envio_id: envioId, medio_de_pago_id: medioId, items };
+  const base_metadata = { modo, envio_id: envioId, medio_de_pago_id: medioId, items, ...(destino.enElLocal ? { en_el_local: true } : {}) };
   await registrarActividad(userId, "nb_compra_iniciada", String(orderId), base_metadata);
   try {
     const hecha = await comprarConDropshipping({
       base,
       items,
       direccion: direccion.direccion,
-      comprador: { nombre: (pedido.comprador_nombre ?? "").trim(), email: (pedido.comprador_email ?? "").trim() },
+      comprador: { nombre: destino.nombre, email: destino.email },
       medioDePagoId: medioId,
       envioId,
       nota: `Teqo ${pedido.order_number}`,

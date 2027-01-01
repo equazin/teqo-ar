@@ -64,7 +64,7 @@ export function RetiroEnElLocal() {
         <p className="mt-1 text-sm text-muted-foreground">
           Con el retiro activado, la compra ofrece pasar a buscar el pedido por el local, sin cargo y sin pedir dirección. A quien compra se le
           aclara que pase recién cuando le llegue el aviso de pedido listo: ese aviso sale por email cuando marcás la compra como lista para
-          retirar. Vale para todos los productos: lo que despacha directo un mayorista, como New Bytes, pedíselo con entrega en el local.
+          retirar. Vale para todos los productos. Lo que despacha New Bytes llega primero a tu local, con los datos de Recibir en el local.
         </p>
       </div>
       <form onSubmit={guardar} className="space-y-3">

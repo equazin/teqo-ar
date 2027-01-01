@@ -14,6 +14,7 @@ import {
   type ConfiguracionDeRetiro,
   type DatosDelRetiro,
 } from "../_shared/retiro.js";
+import { CLAVE_DE_ENTREGA_EN_LOCAL, entregaSinCargar, faltantesDeLaEntrega, leerEntregaEnLocal } from "../_shared/entregaEnLocal.js";
 import { getRoleFromRequest } from "../_shared/roles.js";
 import { getSupabaseAdmin, getSupabaseClient } from "../_shared/supabaseServer.js";
 import {
@@ -914,6 +915,13 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
       const { error } = await supabase.from("tienda_configuracion").upsert({ clave: CLAVE_DE_RETIRO, valor });
       if (error) return fail(res, error.message, 500);
     }
+    if (cuerpo.entrega && typeof cuerpo.entrega === "object") {
+      const valor = leerEntregaEnLocal(cuerpo.entrega);
+      const faltan = entregaSinCargar(valor) ? [] : faltantesDeLaEntrega(valor);
+      if (faltan.length) return fail(res, `Para recibir en el local falta cargar: ${faltan.join(", ")}.`, 400);
+      const { error } = await supabase.from("tienda_configuracion").upsert({ clave: CLAVE_DE_ENTREGA_EN_LOCAL, valor });
+      if (error) return fail(res, error.message, 500);
+    }
     if (Array.isArray(cuerpo.medidas)) {
       for (const m of cuerpo.medidas as Array<Record<string, unknown>>) {
         const categoria_id = Math.trunc(numero(m.categoria_id));
@@ -936,8 +944,9 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
   } else if (req.method !== "GET") {
     return methodNotAllowed(res, ["GET", "PUT"]);
   }
-  const [{ zipnova, newBytes, retiro: retiroEnLocal }, medidas, categorias] = await Promise.all([
+  const [{ zipnova, newBytes, retiro: retiroEnLocal }, entrega, medidas, categorias] = await Promise.all([
     leerConfiguracion(supabase),
+    supabase.from("tienda_configuracion").select("valor").eq("clave", CLAVE_DE_ENTREGA_EN_LOCAL).maybeSingle(),
     supabase.from("envio_medidas").select("categoria_id, alto_cm, ancho_cm, largo_cm"),
     supabase.from("categories").select("id, name, slug, parent_id").order("name"),
   ]);
@@ -945,6 +954,7 @@ async function configuracion(req: VercelRequest, res: VercelResponse) {
     zipnova,
     new_bytes: newBytes,
     retiro: retiroEnLocal,
+    entrega: leerEntregaEnLocal((entrega.data as { valor?: unknown } | null)?.valor),
     credenciales: hayCredencialesDeZipnova(),
     medidas: medidas.data ?? [],
     categorias: categorias.data ?? [],

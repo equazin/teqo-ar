@@ -136,6 +136,9 @@ export interface CompraNewBytesPreparada {
     id: number;
     order_number: string;
     comprador: string | null;
+    /** La compra es con retiro: New Bytes lo manda al local, a nombre de `recibe`. */
+    en_el_local?: boolean;
+    recibe?: string | null;
     direccion: string;
     envio_cobrado: number | null;
     /** El envío que New Bytes cotizó al vender, que es el que pagó el comprador. Los pedidos anteriores no lo tienen. */

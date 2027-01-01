@@ -40,10 +40,25 @@ export interface ConfiguracionDeRetiro {
   indicaciones: string;
 }
 
+/** Dónde recibe Teqo lo que New Bytes manda al local en las compras con retiro. Quien compra no lo ve. */
+export interface EntregaEnLocal {
+  recibe: string;
+  email: string;
+  telefono: string;
+  calle: string;
+  numero: string;
+  /** Piso, departamento o local. Puede ir vacío. */
+  piso: string;
+  codigo_postal: string;
+  localidad: string;
+  provincia: string;
+}
+
 export interface EstadoDeEnvios {
   zipnova: ConfiguracionDeZipnova;
   new_bytes?: ConfiguracionDeNewBytes;
   retiro?: ConfiguracionDeRetiro;
+  entrega?: EntregaEnLocal;
   credenciales: boolean;
   medidas: MedidaDeCategoria[];
   categorias: CategoriaDelPanel[];
@@ -92,6 +107,7 @@ export const guardarEnvios = (cambios: {
   zipnova?: ConfiguracionDeZipnova;
   new_bytes?: ConfiguracionDeNewBytes;
   retiro?: ConfiguracionDeRetiro;
+  entrega?: EntregaEnLocal;
   medidas?: Array<MedidaDeCategoria & { borrar?: boolean }>;
 }) =>
   llamar<EstadoDeEnvios>("configuracion", { method: "PUT", body: cambios });

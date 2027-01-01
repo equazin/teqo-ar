@@ -16,11 +16,11 @@ const detalleDelEnvio = (o: OpcionDeEnvioNewBytes) => `${o.nombre} · ${pesos(o.
 const MODO: Record<CompraNewBytesPreparada["modo"], string> = {
   apagado: "Las compras a New Bytes están apagadas: podés ver la compra, pero no hacerla.",
   prueba: "Entorno de prueba de New Bytes: no genera pedidos reales.",
-  produccion: "Compra real en New Bytes: se te cobra y despachan al comprador.",
+  produccion: "Compra real en New Bytes: se te cobra y la despachan a la dirección de abajo.",
 };
 
 /**
- * La compra a New Bytes con envío directo al comprador. El panel la arma con lo que devuelve New Bytes (envíos con
+ * La compra a New Bytes con envío directo al comprador o, si la compra es con retiro, al local. El panel la arma con lo que devuelve New Bytes (envíos con
  * dropshipping y medios de pago) y sale recién cuando el administrador la confirma (decisión de Nico del 17/12/2026).
  */
 export function PedirANewBytes({ orderId, abierto, alCerrar, alPedir }: { orderId: number; abierto: boolean; alCerrar: () => void; alPedir: () => void }) {
@@ -91,9 +91,14 @@ export function PedirANewBytes({ orderId, abierto, alCerrar, alPedir }: { orderI
         {datos && (
           <div className="space-y-4 text-sm">
             <section className="space-y-1">
-              <p className="font-bold">Se envía a</p>
-              <p>{datos.pedido.comprador}</p>
+              <p className="font-bold">{datos.pedido.en_el_local ? "Se entrega en tu local" : "Se envía a"}</p>
+              <p>{datos.pedido.en_el_local ? datos.pedido.recibe : datos.pedido.comprador}</p>
               <p className="text-muted-foreground">{datos.pedido.direccion}</p>
+              {datos.pedido.en_el_local && (
+                <p className="text-xs text-muted-foreground">
+                  {datos.pedido.comprador} retira en el local, así que este flete lo pagás vos. Cargalo en los costos del pedido para ver la ganancia real.
+                </p>
+              )}
             </section>
 
             <section className="space-y-1">

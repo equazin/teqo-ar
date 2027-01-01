@@ -8,6 +8,7 @@ import { supabase } from "@/lib/supabase";
 import { guardarConfiguracionDePrecios, obtenerEstadoDelDolar } from "@/lib/api/precios";
 import { AndreaniConfiguracion } from "./AndreaniConfiguracion";
 import { EnvioDeMayoristas } from "./EnvioDeMayoristas";
+import { RecibirEnElLocal } from "./RecibirEnElLocal";
 import { RetiroEnElLocal } from "./RetiroEnElLocal";
 import { ZipnovaConfiguracion } from "./ZipnovaConfiguracion";
 
@@ -196,6 +197,7 @@ export function EnviosTab() {
       </SurfaceCard>
 
       <RetiroEnElLocal />
+      <RecibirEnElLocal />
 
       <EnvioDeMayoristas />
 

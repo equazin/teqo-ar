@@ -45,6 +45,14 @@ describe("Pedir a New Bytes: envíos", () => {
     api.comprarANewBytes.mockReset();
   });
 
+  it("en una compra con retiro muestra que se entrega en el local y que el flete lo paga Teqo", async () => {
+    await abrir(preparada({ pedido: { ...preparada().pedido, en_el_local: true, recibe: "Depósito de prueba", envio_cobrado: 0 } }));
+    expect(screen.getByText("Se entrega en tu local")).toBeTruthy();
+    expect(screen.getByText("Depósito de prueba")).toBeTruthy();
+    expect(screen.getByText(/este flete lo pagás vos/)).toBeTruthy();
+    expect(screen.queryByText("Se envía a")).toBeNull();
+  });
+
   it("si New Bytes no cotizó Entregar, lo dice debajo de los envíos", async () => {
     await abrir(preparada({ nota_de_envios: "New Bytes no cotizó Entregar para este código postal y estos productos." }));
     expect(screen.getByLabelText(/A domicilio por Andreani · \$\s?30\.000 · 4 días/)).toBeTruthy();

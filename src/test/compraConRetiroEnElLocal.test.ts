@@ -325,6 +325,21 @@ describe("Configuración › Envíos: guardar el retiro en el local", () => {
     expect(guardado()).toEqual({ activo: false, direccion: "", horario: "", indicaciones: "" });
   });
 
+  it("los datos para recibir en el local se guardan aparte, completos, y la tienda no los muestra", async () => {
+    const entrega = { recibe: "Depósito de prueba", email: "deposito@example.com", telefono: "1155550000", calle: "Calle Falsa", numero: "123", piso: "", codigo_postal: "1000", localidad: "Ciudad Ejemplo", provincia: "Buenos Aires" };
+    const enBase = () => estado.configuracion.find((f) => f.clave === "entrega_en_local")?.valor;
+    const incompleta = await pedir("PUT", "configuracion", { entrega: { ...entrega, calle: "" } }, "10.2.0.6");
+    expect(incompleta.codigo).toBe(400);
+    expect(incompleta.json?.error).toBe("Para recibir en el local falta cargar: la calle.");
+    expect(enBase()).toBeUndefined();
+    const r = await pedir("PUT", "configuracion", { entrega: { ...entrega, otro: "x" } }, "10.2.0.6");
+    expect(r.codigo).toBe(200);
+    expect(enBase()).toEqual(entrega);
+    expect(r.json?.data?.entrega).toEqual(entrega);
+    expect(guardado()).toEqual({ activo: true, ...RETIRO });
+    expect((await pedir("POST", "retiro", { items: ITEMS }, "10.2.0.6")).json).toEqual({ ok: true, data: { retiro: RETIRO } });
+  });
+
   it("guardar otra parte de la configuración no toca el retiro", async () => {
     await pedir("PUT", "configuracion", { new_bytes: { recargo_porcentaje: 5 } }, "10.2.0.5");
     expect(guardado()).toEqual({ activo: true, ...RETIRO });
